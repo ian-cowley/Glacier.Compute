@@ -6,6 +6,7 @@
 namespace Glacier.Compute.Distrib;
 
 using System;
+using System.Buffers;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -45,70 +46,74 @@ public sealed class DistributedContext : IDistributedContext
         int n = WorldSize;
         int totalElements = buffer.Length;
 
-        // Partition tensor buffer into N chunks
+        // Partition tensor buffer into N chunks without allocating offset/length tables
         int baseChunk = totalElements / n;
         int rem = totalElements % n;
-
-        int[] offsets = new int[n];
-        int[] lengths = new int[n];
-
-        int currOffset = 0;
-        for (int i = 0; i < n; i++)
-        {
-            offsets[i] = currOffset;
-            lengths[i] = baseChunk + (i < rem ? 1 : 0);
-            currOffset += lengths[i];
-        }
-
-        // Allocate scratch buffer for receiving chunks
         int maxChunkLength = baseChunk + (rem > 0 ? 1 : 0);
-        float[] recvScratch = new float[maxChunkLength];
+        float[] recvScratch = ArrayPool<float>.Shared.Rent(maxChunkLength);
 
-        // -------------------------------------------------------------------
-        // Phase 1: Scatter-Reduce (N - 1 steps)
-        // -------------------------------------------------------------------
-        for (int step = 0; step < n - 1; step++)
+        try
         {
-            int sendIdx = (Rank - step + n) % n;
-            int recvIdx = (Rank - step - 1 + n) % n;
+            // -------------------------------------------------------------------
+            // Phase 1: Scatter-Reduce (N - 1 steps)
+            // -------------------------------------------------------------------
+            for (int step = 0; step < n - 1; step++)
+            {
+                int sendIdx = (Rank - step + n) % n;
+                int recvIdx = (Rank - step - 1 + n) % n;
 
-            var sendMem = buffer.Slice(offsets[sendIdx], lengths[sendIdx]);
-            var recvMem = recvScratch.AsMemory(0, lengths[recvIdx]);
+                int sendOff = sendIdx * baseChunk + Math.Min(sendIdx, rem);
+                int sendLen = baseChunk + (sendIdx < rem ? 1 : 0);
+                int recvOff = recvIdx * baseChunk + Math.Min(recvIdx, rem);
+                int recvLen = baseChunk + (recvIdx < rem ? 1 : 0);
 
-            // Transmit to successor and receive from predecessor concurrently
-            var sendTask = _transport.SendToSuccessorAsync(sendMem, ct);
-            var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, ct);
+                var sendMem = buffer.Slice(sendOff, sendLen);
+                var recvMem = recvScratch.AsMemory(0, recvLen);
 
-            await sendTask.ConfigureAwait(false);
-            await recvTask.ConfigureAwait(false);
+                // Transmit to successor and receive from predecessor concurrently
+                var sendTask = _transport.SendToSuccessorAsync(sendMem, ct);
+                var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, ct);
 
-            // In-place vector accumulation with SIMD
-            var localSlice = buffer.Span.Slice(offsets[recvIdx], lengths[recvIdx]);
-            SimdAccumulator.Accumulate(localSlice, recvMem.Span, op);
+                await sendTask.ConfigureAwait(false);
+                await recvTask.ConfigureAwait(false);
+
+                // In-place vector accumulation with SIMD
+                var localSlice = buffer.Span.Slice(recvOff, recvLen);
+                SimdAccumulator.Accumulate(localSlice, recvMem.Span, op);
+            }
+
+            // -------------------------------------------------------------------
+            // Phase 2: AllGather (N - 1 steps)
+            // -------------------------------------------------------------------
+            for (int step = 0; step < n - 1; step++)
+            {
+                int sendIdx = (Rank - step + 1 + n) % n;
+                int recvIdx = (Rank - step + n) % n;
+
+                int sendOff = sendIdx * baseChunk + Math.Min(sendIdx, rem);
+                int sendLen = baseChunk + (sendIdx < rem ? 1 : 0);
+                int recvOff = recvIdx * baseChunk + Math.Min(recvIdx, rem);
+                int recvLen = baseChunk + (recvIdx < rem ? 1 : 0);
+
+                var sendMem = buffer.Slice(sendOff, sendLen);
+                var recvMem = buffer.Slice(recvOff, recvLen);
+
+                var sendTask = _transport.SendToSuccessorAsync(sendMem, ct);
+                var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, ct);
+
+                await sendTask.ConfigureAwait(false);
+                await recvTask.ConfigureAwait(false);
+            }
+
+            // If Average operation, scale the reduced sum by 1 / WorldSize
+            if (op == ReductionOp.Average)
+            {
+                SimdAccumulator.Scale(buffer.Span, 1.0f / n);
+            }
         }
-
-        // -------------------------------------------------------------------
-        // Phase 2: AllGather (N - 1 steps)
-        // -------------------------------------------------------------------
-        for (int step = 0; step < n - 1; step++)
+        finally
         {
-            int sendIdx = (Rank - step + 1 + n) % n;
-            int recvIdx = (Rank - step + n) % n;
-
-            var sendMem = buffer.Slice(offsets[sendIdx], lengths[sendIdx]);
-            var recvMem = buffer.Slice(offsets[recvIdx], lengths[recvIdx]);
-
-            var sendTask = _transport.SendToSuccessorAsync(sendMem, ct);
-            var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, ct);
-
-            await sendTask.ConfigureAwait(false);
-            await recvTask.ConfigureAwait(false);
-        }
-
-        // If Average operation, scale the reduced sum by 1 / WorldSize
-        if (op == ReductionOp.Average)
-        {
-            SimdAccumulator.Scale(buffer.Span, 1.0f / n);
+            ArrayPool<float>.Shared.Return(recvScratch);
         }
     }
 

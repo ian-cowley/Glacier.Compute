@@ -56,36 +56,35 @@ public static class SimdAccumulator
         int i = 0;
         int length = buffer.Length;
 
-        if (Vector512.IsHardwareAccelerated && length >= Vector512<float>.Count)
+        if (Vector512.IsHardwareAccelerated)
         {
             var vFactor = Vector512.Create(factor);
             ref float pBuf = ref MemoryMarshal.GetReference(buffer);
             int vCount = Vector512<float>.Count;
-
             for (; i <= length - vCount; i += vCount)
             {
                 var v = Vector512.LoadUnsafe(ref pBuf, (nuint)i);
                 (v * vFactor).StoreUnsafe(ref pBuf, (nuint)i);
             }
         }
-        else if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
+
+        if (Vector256.IsHardwareAccelerated && length - i >= Vector256<float>.Count)
         {
             var vFactor = Vector256.Create(factor);
             ref float pBuf = ref MemoryMarshal.GetReference(buffer);
             int vCount = Vector256<float>.Count;
-
             for (; i <= length - vCount; i += vCount)
             {
                 var v = Vector256.LoadUnsafe(ref pBuf, (nuint)i);
                 (v * vFactor).StoreUnsafe(ref pBuf, (nuint)i);
             }
         }
-        else if (Vector128.IsHardwareAccelerated && length >= Vector128<float>.Count)
+
+        if (Vector128.IsHardwareAccelerated && length - i >= Vector128<float>.Count)
         {
             var vFactor = Vector128.Create(factor);
             ref float pBuf = ref MemoryMarshal.GetReference(buffer);
             int vCount = Vector128<float>.Count;
-
             for (; i <= length - vCount; i += vCount)
             {
                 var v = Vector128.LoadUnsafe(ref pBuf, (nuint)i);
@@ -108,7 +107,7 @@ public static class SimdAccumulator
         ref float pDst = ref MemoryMarshal.GetReference(dst);
         ref float pSrc = ref MemoryMarshal.GetReference(src);
 
-        if (Vector512.IsHardwareAccelerated && length >= Vector512<float>.Count)
+        if (Vector512.IsHardwareAccelerated)
         {
             int vCount = Vector512<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -118,7 +117,8 @@ public static class SimdAccumulator
                 (vd + vs).StoreUnsafe(ref pDst, (nuint)i);
             }
         }
-        else if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
+
+        if (Vector256.IsHardwareAccelerated && length - i >= Vector256<float>.Count)
         {
             int vCount = Vector256<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -128,7 +128,8 @@ public static class SimdAccumulator
                 (vd + vs).StoreUnsafe(ref pDst, (nuint)i);
             }
         }
-        else if (Vector128.IsHardwareAccelerated && length >= Vector128<float>.Count)
+
+        if (Vector128.IsHardwareAccelerated && length - i >= Vector128<float>.Count)
         {
             int vCount = Vector128<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -154,7 +155,7 @@ public static class SimdAccumulator
         ref float pDst = ref MemoryMarshal.GetReference(dst);
         ref float pSrc = ref MemoryMarshal.GetReference(src);
 
-        if (Vector512.IsHardwareAccelerated && length >= Vector512<float>.Count)
+        if (Vector512.IsHardwareAccelerated)
         {
             int vCount = Vector512<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -164,7 +165,8 @@ public static class SimdAccumulator
                 Vector512.Min(vd, vs).StoreUnsafe(ref pDst, (nuint)i);
             }
         }
-        else if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
+
+        if (Vector256.IsHardwareAccelerated && length - i >= Vector256<float>.Count)
         {
             int vCount = Vector256<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -174,7 +176,8 @@ public static class SimdAccumulator
                 Vector256.Min(vd, vs).StoreUnsafe(ref pDst, (nuint)i);
             }
         }
-        else if (Vector128.IsHardwareAccelerated && length >= Vector128<float>.Count)
+
+        if (Vector128.IsHardwareAccelerated && length - i >= Vector128<float>.Count)
         {
             int vCount = Vector128<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -200,7 +203,7 @@ public static class SimdAccumulator
         ref float pDst = ref MemoryMarshal.GetReference(dst);
         ref float pSrc = ref MemoryMarshal.GetReference(src);
 
-        if (Vector512.IsHardwareAccelerated && length >= Vector512<float>.Count)
+        if (Vector512.IsHardwareAccelerated)
         {
             int vCount = Vector512<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -210,7 +213,8 @@ public static class SimdAccumulator
                 Vector512.Max(vd, vs).StoreUnsafe(ref pDst, (nuint)i);
             }
         }
-        else if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
+
+        if (Vector256.IsHardwareAccelerated && length - i >= Vector256<float>.Count)
         {
             int vCount = Vector256<float>.Count;
             for (; i <= length - vCount; i += vCount)
@@ -220,7 +224,8 @@ public static class SimdAccumulator
                 Vector256.Max(vd, vs).StoreUnsafe(ref pDst, (nuint)i);
             }
         }
-        else if (Vector128.IsHardwareAccelerated && length >= Vector128<float>.Count)
+
+        if (Vector128.IsHardwareAccelerated && length - i >= Vector128<float>.Count)
         {
             int vCount = Vector128<float>.Count;
             for (; i <= length - vCount; i += vCount)

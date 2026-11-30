@@ -19,13 +19,33 @@ using System.Text;
 /// </summary>
 public sealed class SpirvBinaryEmitter
 {
-    private readonly List<uint> _words = new(1024);
-    private readonly List<uint> _scratchOperands = new(32);
+    private static readonly uint[] ExtGlslStd450Words = EncodeLiteralWords("GLSL.std.450");
+    private static readonly uint[] EntryMainWords = EncodeLiteralWords("main");
+    private static readonly uint[] ExtAtomicFloatWords = EncodeLiteralWords("SPV_EXT_shader_atomic_float_add");
+
+    private uint[] _words = new uint[1024];
+    private int _wordCount;
     private readonly Dictionary<uint, uint> _uintConstants = new(16);
     private readonly Dictionary<uint, uint> _floatConstants = new(16);
     private readonly uint[] _regVars = new uint[64];
     private readonly uint[] _idxVars = new uint[64];
     private uint _bound = 1;
+
+    private static uint[] EncodeLiteralWords(string text)
+    {
+        var list = new List<uint>(8);
+        AppendStringWords(text, list);
+        return list.ToArray();
+    }
+
+    private void EnsureWordCapacity(int additionalWords)
+    {
+        int needed = _wordCount + additionalWords;
+        if (needed > _words.Length)
+        {
+            Array.Resize(ref _words, Math.Max(_words.Length * 2, needed));
+        }
+    }
 
     /// <summary>Allocates the next unique SPIR-V result ID.</summary>
     public uint NextId() => _bound++;
@@ -36,10 +56,9 @@ public sealed class SpirvBinaryEmitter
     /// <summary>Resets the emitter for a new module.</summary>
     public void Reset()
     {
-        _words.Clear();
-        _scratchOperands.Clear();
-        _uintConstants.Clear();
-        _floatConstants.Clear();
+        _wordCount = 0;
+        if (_uintConstants.Count > 0) _uintConstants.Clear();
+        if (_floatConstants.Count > 0) _floatConstants.Clear();
         Array.Clear(_regVars);
         Array.Clear(_idxVars);
         _bound = 1;
@@ -49,96 +68,108 @@ public sealed class SpirvBinaryEmitter
     public void EmitInstruction(ushort opcode, ReadOnlySpan<uint> operands)
     {
         uint wordCount = (uint)(operands.Length + 1);
-        uint firstWord = (wordCount << 16) | opcode;
-        _words.Add(firstWord);
-        for (int i = 0; i < operands.Length; i++)
-        {
-            _words.Add(operands[i]);
-        }
+        EnsureWordCapacity((int)wordCount);
+        _words[_wordCount] = (wordCount << 16) | opcode;
+        operands.CopyTo(_words.AsSpan(_wordCount + 1));
+        _wordCount += (int)wordCount;
     }
 
     /// <summary>Emits an instruction with no operands.</summary>
     public void EmitInstruction(ushort opcode)
     {
-        uint firstWord = (1u << 16) | opcode;
-        _words.Add(firstWord);
+        EnsureWordCapacity(1);
+        _words[_wordCount++] = (1u << 16) | opcode;
     }
 
     /// <summary>Emits an instruction with 1 operand.</summary>
     public void EmitInstruction(ushort opcode, uint op0)
     {
-        uint firstWord = (2u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
+        EnsureWordCapacity(2);
+        int idx = _wordCount;
+        _words[idx] = (2u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _wordCount = idx + 2;
     }
 
     /// <summary>Emits an instruction with 2 operands.</summary>
     public void EmitInstruction(ushort opcode, uint op0, uint op1)
     {
-        uint firstWord = (3u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
-        _words.Add(op1);
+        EnsureWordCapacity(3);
+        int idx = _wordCount;
+        _words[idx] = (3u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _words[idx + 2] = op1;
+        _wordCount = idx + 3;
     }
 
     /// <summary>Emits an instruction with 3 operands.</summary>
     public void EmitInstruction(ushort opcode, uint op0, uint op1, uint op2)
     {
-        uint firstWord = (4u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
-        _words.Add(op1);
-        _words.Add(op2);
+        EnsureWordCapacity(4);
+        int idx = _wordCount;
+        _words[idx] = (4u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _words[idx + 2] = op1;
+        _words[idx + 3] = op2;
+        _wordCount = idx + 4;
     }
 
     /// <summary>Emits an instruction with 4 operands.</summary>
     public void EmitInstruction(ushort opcode, uint op0, uint op1, uint op2, uint op3)
     {
-        uint firstWord = (5u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
-        _words.Add(op1);
-        _words.Add(op2);
-        _words.Add(op3);
+        EnsureWordCapacity(5);
+        int idx = _wordCount;
+        _words[idx] = (5u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _words[idx + 2] = op1;
+        _words[idx + 3] = op2;
+        _words[idx + 4] = op3;
+        _wordCount = idx + 5;
     }
 
     /// <summary>Emits an instruction with 5 operands.</summary>
     public void EmitInstruction(ushort opcode, uint op0, uint op1, uint op2, uint op3, uint op4)
     {
-        uint firstWord = (6u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
-        _words.Add(op1);
-        _words.Add(op2);
-        _words.Add(op3);
-        _words.Add(op4);
+        EnsureWordCapacity(6);
+        int idx = _wordCount;
+        _words[idx] = (6u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _words[idx + 2] = op1;
+        _words[idx + 3] = op2;
+        _words[idx + 4] = op3;
+        _words[idx + 5] = op4;
+        _wordCount = idx + 6;
     }
 
     /// <summary>Emits an instruction with 6 operands.</summary>
     public void EmitInstruction(ushort opcode, uint op0, uint op1, uint op2, uint op3, uint op4, uint op5)
     {
-        uint firstWord = (7u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
-        _words.Add(op1);
-        _words.Add(op2);
-        _words.Add(op3);
-        _words.Add(op4);
-        _words.Add(op5);
+        EnsureWordCapacity(7);
+        int idx = _wordCount;
+        _words[idx] = (7u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _words[idx + 2] = op1;
+        _words[idx + 3] = op2;
+        _words[idx + 4] = op3;
+        _words[idx + 5] = op4;
+        _words[idx + 6] = op5;
+        _wordCount = idx + 7;
     }
 
     /// <summary>Emits an instruction with 7 operands.</summary>
     public void EmitInstruction(ushort opcode, uint op0, uint op1, uint op2, uint op3, uint op4, uint op5, uint op6)
     {
-        uint firstWord = (8u << 16) | opcode;
-        _words.Add(firstWord);
-        _words.Add(op0);
-        _words.Add(op1);
-        _words.Add(op2);
-        _words.Add(op3);
-        _words.Add(op4);
-        _words.Add(op5);
-        _words.Add(op6);
+        EnsureWordCapacity(8);
+        int idx = _wordCount;
+        _words[idx] = (8u << 16) | opcode;
+        _words[idx + 1] = op0;
+        _words[idx + 2] = op1;
+        _words[idx + 3] = op2;
+        _words[idx + 4] = op3;
+        _words[idx + 5] = op4;
+        _words[idx + 6] = op5;
+        _words[idx + 7] = op6;
+        _wordCount = idx + 8;
     }
 
     /// <summary>Emits a string literal into SPIR-V words (null-terminated and 4-byte padded).</summary>
@@ -170,8 +201,8 @@ public sealed class SpirvBinaryEmitter
     {
         BuildModuleWords(stage, instructions, localSizeX, localSizeY, localSizeZ);
 
-        byte[] bytes = new byte[_words.Count * 4];
-        MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(_words)).CopyTo(bytes);
+        byte[] bytes = new byte[_wordCount * 4];
+        MemoryMarshal.AsBytes(_words.AsSpan(0, _wordCount)).CopyTo(bytes);
         return bytes;
     }
 
@@ -182,7 +213,7 @@ public sealed class SpirvBinaryEmitter
     {
         BuildModuleWords(stage, instructions, localSizeX, 1, 1);
 
-        ReadOnlySpan<uint> sourceWords = CollectionsMarshal.AsSpan(_words);
+        ReadOnlySpan<uint> sourceWords = _words.AsSpan(0, _wordCount);
         if (destinationWords.Length < sourceWords.Length)
         {
             throw new ArgumentException($"Destination span too small. Required: {sourceWords.Length} words, provided: {destinationWords.Length} words.", nameof(destinationWords));
@@ -323,10 +354,8 @@ public sealed class SpirvBinaryEmitter
         // -------------------------------------------------------------------
         // 1. Header placeholder (5 words)
         // -------------------------------------------------------------------
-        for (int i = 0; i < 5; i++)
-        {
-            _words.Add(0);
-        }
+        _wordCount = 5;
+        _words.AsSpan(0, 5).Clear();
 
         // -------------------------------------------------------------------
         // 2. Capabilities
@@ -347,19 +376,22 @@ public sealed class SpirvBinaryEmitter
         // -------------------------------------------------------------------
         if (usesAtomicFloatAdd)
         {
-            _scratchOperands.Clear();
-            AppendStringWords("SPV_EXT_shader_atomic_float_add", _scratchOperands);
-            EmitInstruction(SpirvOpcode.OpExtension, CollectionsMarshal.AsSpan(_scratchOperands));
+            EmitInstruction(SpirvOpcode.OpExtension, ExtAtomicFloatWords);
         }
 
         // -------------------------------------------------------------------
         // 4. Extended Instruction Imports (GLSL.std.450)
         // -------------------------------------------------------------------
         uint glslExtId = NextId();
-        _scratchOperands.Clear();
-        _scratchOperands.Add(glslExtId);
-        AppendStringWords("GLSL.std.450", _scratchOperands);
-        EmitInstruction(SpirvOpcode.OpExtInstImport, CollectionsMarshal.AsSpan(_scratchOperands));
+        {
+            int extWords = ExtGlslStd450Words.Length;
+            uint wc = (uint)(2 + extWords);
+            EnsureWordCapacity((int)wc);
+            _words[_wordCount] = (wc << 16) | SpirvOpcode.OpExtInstImport;
+            _words[_wordCount + 1] = glslExtId;
+            ExtGlslStd450Words.CopyTo(_words.AsSpan(_wordCount + 2));
+            _wordCount += (int)wc;
+        }
 
         // -------------------------------------------------------------------
         // 5. Memory Model
@@ -380,24 +412,29 @@ public sealed class SpirvBinaryEmitter
         uint pushConstVar = NextId();
         uint sharedMemVar = usesShared ? NextId() : 0;
 
-        _scratchOperands.Clear();
-        _scratchOperands.Add(SpirvOpcode.ExecutionModelGLCompute);
-        _scratchOperands.Add(entryPointId);
-        AppendStringWords("main", _scratchOperands);
-
-        // SPIR-V 1.4+ / 1.6 requires all module-scope OpVariables in the entry-point interface list
-        _scratchOperands.Add(globalInvIdVar);
-        _scratchOperands.Add(localInvIdVar);
-        _scratchOperands.Add(storageBufferVars[0]);
-        _scratchOperands.Add(storageBufferVars[1]);
-        _scratchOperands.Add(storageBufferVars[2]);
-        _scratchOperands.Add(pushConstVar);
-        if (usesShared)
         {
-            _scratchOperands.Add(sharedMemVar);
+            int mainLen = EntryMainWords.Length;
+            int ifCount = usesShared ? 7 : 6;
+            uint wc = (uint)(1 + 2 + mainLen + ifCount);
+            EnsureWordCapacity((int)wc);
+            int idx = _wordCount;
+            _words[idx++] = (wc << 16) | SpirvOpcode.OpEntryPoint;
+            _words[idx++] = SpirvOpcode.ExecutionModelGLCompute;
+            _words[idx++] = entryPointId;
+            EntryMainWords.CopyTo(_words.AsSpan(idx));
+            idx += mainLen;
+            _words[idx++] = globalInvIdVar;
+            _words[idx++] = localInvIdVar;
+            _words[idx++] = storageBufferVars[0];
+            _words[idx++] = storageBufferVars[1];
+            _words[idx++] = storageBufferVars[2];
+            _words[idx++] = pushConstVar;
+            if (usesShared)
+            {
+                _words[idx++] = sharedMemVar;
+            }
+            _wordCount = idx;
         }
-
-        EmitInstruction(SpirvOpcode.OpEntryPoint, CollectionsMarshal.AsSpan(_scratchOperands));
 
         // -------------------------------------------------------------------
         // 7. Execution Modes
@@ -560,11 +597,18 @@ public sealed class SpirvBinaryEmitter
         EmitInstruction(SpirvOpcode.OpTypePointer, ptrPushConstUintId, SpirvOpcode.StorageClassPushConstant, uintTypeId);
         EmitInstruction(SpirvOpcode.OpVariable, ptrPushConstStructId, pushConstVar, SpirvOpcode.StorageClassPushConstant);
 
+        // Pre-resolve repeated special uint constant IDs to avoid dictionary lookups inside the loop
+        uint const1024Id = usesShared ? _uintConstants[1024u] : 0;
+        uint scopeSubgroupId = usesShuffle ? _uintConstants[SpirvOpcode.ScopeSubgroup] : 0;
+        uint scopeWorkgroupId = usesBarrier ? _uintConstants[SpirvOpcode.ScopeWorkgroup] : 0;
+        uint semWgAcqRelId = usesBarrier ? _uintConstants[SpirvOpcode.MemorySemanticsWorkgroupAcquireRelease] : 0;
+        uint scopeDeviceId = usesAtomicFloatAdd ? _uintConstants[SpirvOpcode.ScopeDevice] : 0;
+        uint semRelaxedId = usesAtomicFloatAdd ? _uintConstants[SpirvOpcode.MemorySemanticsRelaxed] : 0;
+
         // Optional Workgroup shared memory (float[1024] = 4096 bytes)
         uint ptrWorkgroupFloatId = 0;
         if (usesShared)
         {
-            uint const1024Id = _uintConstants[1024u];
             uint sharedArrayTypeId = NextId();
             uint ptrWorkgroupArrayId = NextId();
             ptrWorkgroupFloatId = NextId();
@@ -759,7 +803,7 @@ public sealed class SpirvBinaryEmitter
                         uint loaded = NextId();
 
                         EmitInstruction(SpirvOpcode.OpLoad, uintTypeId, idxVal, _idxVars[b]);
-                        EmitInstruction(SpirvOpcode.OpUGreaterThanEqual, boolTypeId, isOob, idxVal, _uintConstants[1024u]);
+                        EmitInstruction(SpirvOpcode.OpUGreaterThanEqual, boolTypeId, isOob, idxVal, const1024Id);
                         EmitInstruction(SpirvOpcode.OpSelectionMerge, mergeLabel, SpirvOpcode.SelectionControlNone);
                         EmitInstruction(SpirvOpcode.OpBranchConditional, isOob, oobLabel, inBoundsLabel);
 
@@ -788,7 +832,7 @@ public sealed class SpirvBinaryEmitter
 
                         EmitInstruction(SpirvOpcode.OpLoad, floatTypeId, valA, _regVars[a]);
                         EmitInstruction(SpirvOpcode.OpLoad, uintTypeId, idxVal, _idxVars[b]);
-                        EmitInstruction(SpirvOpcode.OpUGreaterThanEqual, boolTypeId, isOob, idxVal, _uintConstants[1024u]);
+                        EmitInstruction(SpirvOpcode.OpUGreaterThanEqual, boolTypeId, isOob, idxVal, const1024Id);
                         EmitInstruction(SpirvOpcode.OpSelectionMerge, mergeLabel, SpirvOpcode.SelectionControlNone);
                         EmitInstruction(SpirvOpcode.OpBranchConditional, isOob, mergeLabel, inBoundsLabel);
 
@@ -819,7 +863,7 @@ public sealed class SpirvBinaryEmitter
                             SpirvOpcode.OpGroupNonUniformShuffleXor,
                             floatTypeId,
                             result,
-                            _uintConstants[SpirvOpcode.ScopeSubgroup],
+                            scopeSubgroupId,
                             valA,
                             _uintConstants[laneMask]);
                         EmitInstruction(SpirvOpcode.OpStore, _regVars[d], result);
@@ -828,9 +872,7 @@ public sealed class SpirvBinaryEmitter
 
                 case ComputeOpcode.BarrierSync:
                     {
-                        uint scopeId = _uintConstants[SpirvOpcode.ScopeWorkgroup];
-                        uint semId = _uintConstants[SpirvOpcode.MemorySemanticsWorkgroupAcquireRelease];
-                        EmitInstruction(SpirvOpcode.OpControlBarrier, scopeId, scopeId, semId);
+                        EmitInstruction(SpirvOpcode.OpControlBarrier, scopeWorkgroupId, scopeWorkgroupId, semWgAcqRelId);
                         break;
                     }
 
@@ -884,8 +926,8 @@ public sealed class SpirvBinaryEmitter
                             floatTypeId,
                             oldVal,
                             elemPtr,
-                            _uintConstants[SpirvOpcode.ScopeDevice],
-                            _uintConstants[SpirvOpcode.MemorySemanticsRelaxed],
+                            scopeDeviceId,
+                            semRelaxedId,
                             valA);
                         EmitInstruction(SpirvOpcode.OpStore, _regVars[d], oldVal);
                         EmitInstruction(SpirvOpcode.OpBranch, mergeLabel);

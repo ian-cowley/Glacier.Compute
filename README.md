@@ -74,14 +74,16 @@ Measured with `dotnet run --project benchmarks/Glacier.Compute.Benchmarks/Glacie
 
 | Operation | Measured Result | Notes |
 | :--- | ---: | :--- |
-| `PtxEmitter.Emit` (32 instructions) | **3.85 μs** (`259.6K ops/s`) | Pure C# PTX 8.0 text generation |
-| `SpirvBinaryEmitter.EmitModule` (32 instructions) | **2.91 μs** (`343.9K ops/s`) | Spec-compliant SPIR-V 1.6 words |
-| `DxbcContainerBuilder.PackagePrecompiledShader` | **854.6 ns** (`1.17M ops/s`) | Precompiled DXIL + `PSV0` container |
-| `SlabAllocator` (1 KB alloc + free) | **68.85 ns** | Lock-free 64-bit bitmask CAS |
-| `BuddyAllocator` (256 KB alloc + free) | **521.48 ns** | Recursive companion coalescing |
-| `VirtualMemoryReservoir` (1 MB commit + free) | **5.07 μs** | Zero-RSS reserve, on-demand commit |
-| `SimdAccumulator.Accumulate` (64K floats / 256 KB) | **3.24 μs** (`161.68 GB/s`) | Vectorized `Sum` reduction |
-| `DistributedAllReduce` (4-node ring, 256 KB) | **0.243 ms** / step | `InMemoryRingTransport` scatter + gather |
+| `PtxEmitter.Emit` (32 instructions) | **2.81 μs** (`355.6K ops/s`) | Single-pass `SkipLocalsInit` PTX 8.0 text generation |
+| `SpirvBinaryEmitter.EmitModule` (32 instructions) | **1.62 μs** (`617.5K ops/s`) | Pre-encoded SPIR-V 1.6 word stream |
+| `DxbcContainerBuilder.PackagePrecompiledShader` | **627.9 ns** (`1.59M ops/s`) | Direct zero-stream DXIL + `PSV0` container |
+| `ShaderPipeline.Compile` (cached lookup) | **306.7 ns** (`3.26M ops/s`) | 64-bit word hash + `Span<byte>` comparison |
+| `SlabAllocator` (1 KB alloc + free) | **42.84 ns** | O(1) log2 bin selection + wait-free `Interlocked.And` free |
+| `BuddyAllocator` (256 KB alloc + free) | **158.19 ns** | Hierarchical bitset + `Lock` companion coalescing |
+| `VirtualMemoryReservoir` (1 MB commit + free) | **2.99–4.85 μs** | Zero-RSS reserve, OS page commit/decommit |
+| `RingScratchWorkspace` (4 KB alloc + free) | **75.22 ns** | O(1) FIFO tail lease release + fast non-blocking path |
+| `SimdAccumulator.Accumulate` (64K floats / 256 KB) | **3.24 μs** (`161.63 GB/s`) | Cascading `Vector512` -> `Vector256` -> `Vector128` `Sum` |
+| `DistributedAllReduce` (4-node ring, 256 KB) | **0.139 ms** / step | `ArrayPool`-backed `InMemoryRingTransport` + `DistributedContext` |
 
 See [docs/benchmarks.md](docs/benchmarks.md) for the full run details and BenchmarkDotNet suites.
 

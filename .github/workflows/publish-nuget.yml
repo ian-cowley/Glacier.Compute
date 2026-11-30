@@ -4,9 +4,19 @@ on:
   push:
     branches: [master, main]
     tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   pull_request:
     branches: [master, main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -22,12 +32,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props', '**/Directory.Build.props', '**/nuget.config') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
       - name: Setup NuGet sources
         run: |
@@ -38,13 +56,17 @@ jobs:
             --store-password-in-clear-text
 
       - name: Restore dependencies
-        run: dotnet restore
+        run: |
+          dotnet restore src/Glacier.Compute/Glacier.Compute.csproj
+          dotnet restore tests/Glacier.Compute.Tests/Glacier.Compute.Tests.csproj
 
       - name: Build
-        run: dotnet build --configuration Release --no-restore
+        run: |
+          dotnet build src/Glacier.Compute/Glacier.Compute.csproj --configuration Release --no-restore
+          dotnet build tests/Glacier.Compute.Tests/Glacier.Compute.Tests.csproj --configuration Release --no-restore
 
       - name: Run tests
-        run: dotnet test --configuration Release --no-build --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s
+        run: dotnet test tests/Glacier.Compute.Tests/Glacier.Compute.Tests.csproj --configuration Release --no-build --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s --logger "console;verbosity=minimal"
 
       - name: Pack Glacier.Compute
         run: dotnet pack src/Glacier.Compute/Glacier.Compute.csproj --configuration Release --no-build -o packages

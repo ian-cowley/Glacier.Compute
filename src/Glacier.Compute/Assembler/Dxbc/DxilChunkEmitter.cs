@@ -7,7 +7,6 @@ namespace Glacier.Compute.Assembler.Dxbc;
 
 using System;
 using System.Buffers.Binary;
-using System.IO;
 
 /// <summary>
 /// Packages precompiled LLVM 3.7 DXIL bitcode and PSV0 metadata chunks for Direct3D 12 DXBC containers.
@@ -61,6 +60,16 @@ public static class DxilChunkEmitter
         byte majorVersion = 6,
         byte minorVersion = 0)
     {
+        ValidateBitcodeHeader(precompiledBitcode);
+
+        int alignedBitcodeLen = (precompiledBitcode.Length + 3) & ~3;
+        byte[] payload = new byte[16 + alignedBitcodeLen];
+        WriteDxilPayload(payload, stage, precompiledBitcode, majorVersion, minorVersion);
+        return new DxbcChunk(DxbcChunk.FourCcDxil, payload);
+    }
+
+    internal static void ValidateBitcodeHeader(ReadOnlySpan<byte> precompiledBitcode)
+    {
         if (precompiledBitcode.Length < 4)
         {
             throw new ArgumentException("Precompiled DXIL bitcode must be at least 4 bytes and start with the LLVM bitcode magic header.", nameof(precompiledBitcode));
@@ -71,11 +80,15 @@ public static class DxilChunkEmitter
         {
             throw new ArgumentException($"Invalid LLVM bitcode magic 0x{magic:X8}; expected 0x{LlvmBitcodeMagic:X8} ('BC\\xC0\\xDE') or 0x{LlvmBitcodeWrapperMagic:X8}.", nameof(precompiledBitcode));
         }
+    }
 
-        int alignedBitcodeLen = (precompiledBitcode.Length + 3) & ~3;
-        byte[] payload = new byte[16 + alignedBitcodeLen];
-        Span<byte> span = payload;
-
+    internal static void WriteDxilPayload(
+        Span<byte> destination,
+        ShaderStage stage,
+        ReadOnlySpan<byte> precompiledBitcode,
+        byte majorVersion,
+        byte minorVersion)
+    {
         ushort kind = stage switch
         {
             ShaderStage.Vertex => DxilShaderKindVertex,
@@ -86,14 +99,25 @@ public static class DxilChunkEmitter
         ushort shaderModel = (ushort)((kind << 8) | ((majorVersion & 0x0F) << 4) | (minorVersion & 0x0F));
 
         // 16-byte DXIL program header
-        BinaryPrimitives.WriteUInt16LittleEndian(span[0..2], 0x0100);
-        BinaryPrimitives.WriteUInt16LittleEndian(span[2..4], shaderModel);
-        BinaryPrimitives.WriteUInt32LittleEndian(span[4..8], DxbcChunk.FourCcDxil);
-        BinaryPrimitives.WriteUInt32LittleEndian(span[8..12], 16u);
-        BinaryPrimitives.WriteUInt32LittleEndian(span[12..16], (uint)precompiledBitcode.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(destination[0..2], 0x0100);
+        BinaryPrimitives.WriteUInt16LittleEndian(destination[2..4], shaderModel);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[4..8], DxbcChunk.FourCcDxil);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[8..12], 16u);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[12..16], (uint)precompiledBitcode.Length);
 
-        precompiledBitcode.CopyTo(span[16..]);
-        return new DxbcChunk(DxbcChunk.FourCcDxil, payload);
+        precompiledBitcode.CopyTo(destination[16..]);
+    }
+
+    internal static void WritePsv0Payload(Span<byte> destination, ShaderStage stage, uint threadsX, uint threadsY, uint threadsZ)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[0..4], 2u); // PSV version
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[4..8], stage == ShaderStage.Compute ? 5u : (stage == ShaderStage.Vertex ? 1u : 0u));
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[8..12], threadsX);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[12..16], threadsY);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[16..20], threadsZ);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[20..24], 0u); // Input signature count
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[24..28], 0u); // Output signature count
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[28..32], 3u); // Resource binding count
     }
 
     /// <summary>
@@ -101,19 +125,8 @@ public static class DxilChunkEmitter
     /// </summary>
     public static DxbcChunk CreatePsv0Chunk(ShaderStage stage, uint threadsX = 64, uint threadsY = 1, uint threadsZ = 1)
     {
-        using var ms = new MemoryStream(32);
-        using var writer = new BinaryWriter(ms);
-
-        writer.Write((uint)2); // PSV version
-        writer.Write((uint)(stage == ShaderStage.Compute ? 5 : (stage == ShaderStage.Vertex ? 1 : 0)));
-        writer.Write(threadsX);
-        writer.Write(threadsY);
-        writer.Write(threadsZ);
-
-        writer.Write((uint)0); // Input signature count
-        writer.Write((uint)0); // Output signature count
-        writer.Write((uint)3); // Resource binding count
-
-        return new DxbcChunk(DxbcChunk.FourCcPsv0, ms.ToArray());
+        byte[] payload = new byte[32];
+        WritePsv0Payload(payload, stage, threadsX, threadsY, threadsZ);
+        return new DxbcChunk(DxbcChunk.FourCcPsv0, payload);
     }
 }

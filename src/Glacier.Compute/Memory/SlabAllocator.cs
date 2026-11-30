@@ -102,14 +102,12 @@ public sealed class SlabAllocator : IDisposable
             throw new ArgumentOutOfRangeException(nameof(byteCount), "SlabAllocator handles requests from 1 to 65,536 bytes.");
         }
 
-        for (int i = 0; i < _bins.Length; i++)
+        int startBin = byteCount <= 256 ? 0 : BitOperations.Log2(byteCount - 1) - 7;
+        for (int i = startBin; i < _bins.Length; i++)
         {
-            if ((ulong)_bins[i].SlotSize >= byteCount)
+            if (_bins[i].TryAllocate(out IntPtr ptr))
             {
-                if (_bins[i].TryAllocate(out IntPtr ptr))
-                {
-                    return new DevicePointer(ptr, (ulong)_bins[i].SlotSize);
-                }
+                return new DevicePointer(ptr, (ulong)_bins[i].SlotSize);
             }
         }
 
@@ -129,9 +127,20 @@ public sealed class SlabAllocator : IDisposable
             return false;
         }
 
+        ulong hintSize = ptr.SizeInBytes;
+        int hintIdx = -1;
+        if (hintSize >= 256 && hintSize <= 65536 && BitOperations.IsPow2(hintSize))
+        {
+            hintIdx = BitOperations.TrailingZeroCount(hintSize) - 8;
+            if (_bins[hintIdx].Contains(ptr.Address))
+            {
+                return _bins[hintIdx].Free(ptr.Address);
+            }
+        }
+
         for (int i = 0; i < _bins.Length; i++)
         {
-            if (_bins[i].Contains(ptr.Address))
+            if (i != hintIdx && _bins[i].Contains(ptr.Address))
             {
                 return _bins[i].Free(ptr.Address);
             }
@@ -218,17 +227,32 @@ public sealed class SlabAllocator : IDisposable
     private sealed unsafe class SlabBin : IDisposable
     {
         public readonly int SlotSize;
+        public readonly int SlotMask;
+        public readonly int SlotShift;
         public readonly int SlotCount;
         public readonly ulong TotalBytes;
 
         private readonly object _initLock = new();
         private readonly bool _ownsHostMemory;
         private readonly long[] _bitmasks; // 0 = free, 1 = occupied
+        private readonly int _trailingPaddingBits;
         private IntPtr _baseAddress;
-        private int _allocatedCount;
         private bool _disposed;
 
-        public ulong AllocatedBytes => (ulong)Volatile.Read(ref _allocatedCount) * (ulong)SlotSize;
+        public ulong AllocatedBytes
+        {
+            get
+            {
+                long allocatedSlots = 0;
+                for (int i = 0; i < _bitmasks.Length; i++)
+                {
+                    allocatedSlots += BitOperations.PopCount((ulong)Volatile.Read(ref _bitmasks[i]));
+                }
+
+                long liveSlots = Math.Max(0L, allocatedSlots - _trailingPaddingBits);
+                return (ulong)liveSlots * (ulong)SlotSize;
+            }
+        }
 
         public ulong CommittedBytes => Volatile.Read(ref _baseAddress) != IntPtr.Zero ? TotalBytes : 0UL;
 
@@ -236,9 +260,12 @@ public sealed class SlabAllocator : IDisposable
         public SlabBin(int slotSize, int slotCount)
         {
             SlotSize = slotSize;
+            SlotMask = slotSize - 1;
+            SlotShift = BitOperations.TrailingZeroCount(slotSize);
             SlotCount = slotCount;
             TotalBytes = (ulong)slotSize * (ulong)slotCount;
             _ownsHostMemory = true;
+            _trailingPaddingBits = (slotCount & 63) == 0 ? 0 : 64 - (slotCount & 63);
             _bitmasks = CreateBitmasks(slotCount);
         }
 
@@ -246,10 +273,13 @@ public sealed class SlabAllocator : IDisposable
         public SlabBin(int slotSize, int slotCount, IntPtr externalBaseAddress)
         {
             SlotSize = slotSize;
+            SlotMask = slotSize - 1;
+            SlotShift = BitOperations.TrailingZeroCount(slotSize);
             SlotCount = slotCount;
             TotalBytes = (ulong)slotSize * (ulong)slotCount;
             _ownsHostMemory = false;
             _baseAddress = externalBaseAddress;
+            _trailingPaddingBits = (slotCount & 63) == 0 ? 0 : 64 - (slotCount & 63);
             _bitmasks = CreateBitmasks(slotCount);
         }
 
@@ -336,9 +366,8 @@ public sealed class SlabAllocator : IDisposable
                     long updated = current | mask;
                     if (Interlocked.CompareExchange(ref _bitmasks[wordIdx], updated, current) == current)
                     {
-                        Interlocked.Increment(ref _allocatedCount);
-                        long globalSlot = ((long)wordIdx * 64L) + bitIndex;
-                        ptr = baseAddr + (nint)(globalSlot * SlotSize);
+                        long globalSlot = ((long)wordIdx << 6) + bitIndex;
+                        ptr = baseAddr + (nint)(globalSlot << SlotShift);
                         return true;
                     }
                 }
@@ -357,36 +386,23 @@ public sealed class SlabAllocator : IDisposable
             }
 
             nint diff = address - baseAddr;
-            if (diff < 0 || diff >= (nint)TotalBytes || (diff % SlotSize) != 0)
+            if (diff < 0 || diff >= (nint)TotalBytes || (diff & SlotMask) != 0)
             {
                 return false;
             }
 
-            int globalSlot = (int)(diff / SlotSize);
+            int globalSlot = (int)(diff >> SlotShift);
             if (globalSlot >= SlotCount)
             {
                 return false;
             }
 
-            int wordIdx = globalSlot / 64;
-            int bitIndex = globalSlot % 64;
+            int wordIdx = globalSlot >> 6;
+            int bitIndex = globalSlot & 63;
             long mask = 1L << bitIndex;
 
-            while (true)
-            {
-                long current = Volatile.Read(ref _bitmasks[wordIdx]);
-                if ((current & mask) == 0)
-                {
-                    return false;
-                }
-
-                long updated = current & ~mask;
-                if (Interlocked.CompareExchange(ref _bitmasks[wordIdx], updated, current) == current)
-                {
-                    Interlocked.Decrement(ref _allocatedCount);
-                    return true;
-                }
-            }
+            long prev = Interlocked.And(ref _bitmasks[wordIdx], ~mask);
+            return (prev & mask) != 0;
         }
 
         public void Dispose()

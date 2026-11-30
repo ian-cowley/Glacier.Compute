@@ -59,6 +59,7 @@ public sealed class RingScratchWorkspace : IDisposable
     private ulong _headSeq;
     private ulong _tailSeq;
     private int _activeCount;
+    private int _waiterCount;
     private int _disposed;
 
     /// <summary>Gets the base native or device address of the backing ring arena.</summary>
@@ -190,7 +191,121 @@ public sealed class RingScratchWorkspace : IDisposable
     /// </summary>
     public bool TryAllocate(ulong byteCount, out DevicePointer pointer)
     {
-        return TryAllocate(byteCount, TimeSpan.Zero, out pointer, CancellationToken.None);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        if (byteCount == 0 || byteCount > ulong.MaxValue - 63UL)
+        {
+            throw new ArgumentOutOfRangeException(nameof(byteCount), $"Requested size {byteCount} is invalid.");
+        }
+
+        ulong alignedSize = (byteCount + 63UL) & ~63UL;
+        if (alignedSize > _capacity)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(byteCount),
+                $"Aligned allocation size {alignedSize} bytes (requested {byteCount} bytes) exceeds ring capacity {_capacity} bytes.");
+        }
+
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            IntPtr baseAddr = _baseAddress;
+            ObjectDisposedException.ThrowIf(baseAddr == IntPtr.Zero, this);
+            return TryAllocateLocked(alignedSize, baseAddr, out pointer);
+        }
+    }
+
+    private bool TryAllocateLocked(ulong alignedSize, IntPtr baseAddr, out DevicePointer pointer)
+    {
+        int slotIdx = (int)(_headSeq & (ulong)_leaseMask);
+        bool canReserveSlot = _activeCount < _leaseCapacity
+            && (_headSeq - _tailSeq) < (ulong)_leaseCapacity
+            && Volatile.Read(ref _leases[slotIdx].Turn) == (long)_headSeq;
+
+        bool hasSpace = false;
+        ulong startInRing = 0;
+        ulong newWritePos = 0;
+
+        if (canReserveSlot)
+        {
+            if (_activeCount == 0)
+            {
+                if (_writePos + alignedSize <= _capacity)
+                {
+                    startInRing = _writePos;
+                    ulong next = _writePos + alignedSize;
+                    newWritePos = next == _capacity ? 0UL : next;
+                    hasSpace = true;
+                }
+                else
+                {
+                    // Ring is empty and alignedSize <= _capacity: wrap cleanly to offset 0.
+                    startInRing = 0;
+                    newWritePos = alignedSize == _capacity ? 0UL : alignedSize;
+                    hasSpace = true;
+                }
+            }
+            else
+            {
+                ulong tailStart = _leases[(int)(_tailSeq & (ulong)_leaseMask)].StartInRing;
+                if (tailStart == _writePos)
+                {
+                    // Active leases occupy the entire ring.
+                    hasSpace = false;
+                }
+                else if (tailStart < _writePos)
+                {
+                    // Active region is [tailStart, _writePos).
+                    if (_writePos + alignedSize <= _capacity)
+                    {
+                        startInRing = _writePos;
+                        ulong next = _writePos + alignedSize;
+                        newWritePos = next == _capacity ? 0UL : next;
+                        hasSpace = true;
+                    }
+                    else if (alignedSize <= tailStart)
+                    {
+                        // Wrap cleanly into [0, alignedSize) without overlapping [tailStart, _writePos).
+                        startInRing = 0;
+                        newWritePos = alignedSize;
+                        hasSpace = true;
+                    }
+                }
+                else
+                {
+                    // Active region is wrapped; free contiguous space is [_writePos, tailStart).
+                    if (_writePos + alignedSize <= tailStart)
+                    {
+                        startInRing = _writePos;
+                        newWritePos = _writePos + alignedSize;
+                        hasSpace = true;
+                    }
+                }
+            }
+        }
+
+        if (hasSpace)
+        {
+            IntPtr ptr = baseAddr + (nint)startInRing;
+            _leases[slotIdx].Address = ptr;
+            _leases[slotIdx].StartInRing = startInRing;
+            _leases[slotIdx].Size = alignedSize;
+            Volatile.Write(ref _leases[slotIdx].State, 1);
+
+            _headSeq++;
+            _activeCount++;
+            _writePos = newWritePos;
+            if (_activeCount == 1)
+            {
+                _readOffset.Value = startInRing;
+            }
+
+            pointer = new DevicePointer(ptr, alignedSize);
+            return true;
+        }
+
+        pointer = DevicePointer.Null;
+        return false;
     }
 
     /// <summary>
@@ -200,6 +315,11 @@ public sealed class RingScratchWorkspace : IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
+
+        if (timeout == TimeSpan.Zero)
+        {
+            return TryAllocate(byteCount, out pointer);
+        }
 
         if (byteCount == 0 || byteCount > ulong.MaxValue - 63UL)
         {
@@ -220,10 +340,9 @@ public sealed class RingScratchWorkspace : IDisposable
         }
 
         bool infinite = timeout == Timeout.InfiniteTimeSpan;
-        bool hasTimeout = infinite || timeout > TimeSpan.Zero;
-        long startTicks = (!infinite && hasTimeout) ? Stopwatch.GetTimestamp() : 0L;
+        long startTicks = !infinite ? Stopwatch.GetTimestamp() : 0L;
 
-        using CancellationTokenRegistration ctr = (hasTimeout && ct.CanBeCanceled)
+        using CancellationTokenRegistration ctr = ct.CanBeCanceled
             ? ct.UnsafeRegister(
                 static state =>
                 {
@@ -243,103 +362,25 @@ public sealed class RingScratchWorkspace : IDisposable
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 ct.ThrowIfCancellationRequested();
 
-                IntPtr baseAddr = Volatile.Read(ref _baseAddress);
+                IntPtr baseAddr = _baseAddress;
                 ObjectDisposedException.ThrowIf(baseAddr == IntPtr.Zero, this);
 
-                int slotIdx = (int)(_headSeq & (ulong)_leaseMask);
-                bool canReserveSlot = _activeCount < _leaseCapacity
-                    && (_headSeq - _tailSeq) < (ulong)_leaseCapacity
-                    && Volatile.Read(ref _leases[slotIdx].Turn) == (long)_headSeq;
-
-                bool hasSpace = false;
-                ulong startInRing = 0;
-                ulong newWritePos = 0;
-
-                if (canReserveSlot)
+                if (TryAllocateLocked(alignedSize, baseAddr, out pointer))
                 {
-                    if (_activeCount == 0)
-                    {
-                        if (_writePos + alignedSize <= _capacity)
-                        {
-                            startInRing = _writePos;
-                            newWritePos = (_writePos + alignedSize) % _capacity;
-                            hasSpace = true;
-                        }
-                        else
-                        {
-                            // Ring is empty and alignedSize <= _capacity: wrap cleanly to offset 0.
-                            startInRing = 0;
-                            newWritePos = alignedSize % _capacity;
-                            hasSpace = true;
-                        }
-                    }
-                    else
-                    {
-                        ulong tailStart = _leases[(int)(_tailSeq & (ulong)_leaseMask)].StartInRing;
-                        if (tailStart == _writePos)
-                        {
-                            // Active leases occupy the entire ring.
-                            hasSpace = false;
-                        }
-                        else if (tailStart < _writePos)
-                        {
-                            // Active region is [tailStart, _writePos).
-                            if (_writePos + alignedSize <= _capacity)
-                            {
-                                startInRing = _writePos;
-                                newWritePos = (_writePos + alignedSize) % _capacity;
-                                hasSpace = true;
-                            }
-                            else if (alignedSize <= tailStart)
-                            {
-                                // Wrap cleanly into [0, alignedSize) without overlapping [tailStart, _writePos).
-                                startInRing = 0;
-                                newWritePos = alignedSize;
-                                hasSpace = true;
-                            }
-                        }
-                        else
-                        {
-                            // Active region is wrapped; free contiguous space is [_writePos, tailStart).
-                            if (_writePos + alignedSize <= tailStart)
-                            {
-                                startInRing = _writePos;
-                                newWritePos = _writePos + alignedSize;
-                                hasSpace = true;
-                            }
-                        }
-                    }
-                }
-
-                if (hasSpace)
-                {
-                    IntPtr ptr = baseAddr + (nint)startInRing;
-                    _leases[slotIdx].Address = ptr;
-                    _leases[slotIdx].StartInRing = startInRing;
-                    _leases[slotIdx].Size = alignedSize;
-                    Volatile.Write(ref _leases[slotIdx].State, 1);
-
-                    _headSeq++;
-                    _activeCount++;
-                    Volatile.Write(ref _writePos, newWritePos);
-                    if (_activeCount == 1)
-                    {
-                        Volatile.Write(ref _readOffset.Value, startInRing);
-                    }
-
-                    pointer = new DevicePointer(ptr, alignedSize);
                     return true;
-                }
-
-                if (!hasTimeout)
-                {
-                    pointer = DevicePointer.Null;
-                    return false;
                 }
 
                 if (infinite)
                 {
-                    Monitor.Wait(_sync);
+                    _waiterCount++;
+                    try
+                    {
+                        Monitor.Wait(_sync);
+                    }
+                    finally
+                    {
+                        _waiterCount--;
+                    }
                 }
                 else
                 {
@@ -354,7 +395,15 @@ public sealed class RingScratchWorkspace : IDisposable
                     TimeSpan waitSlice = remaining.TotalMilliseconds > int.MaxValue
                         ? TimeSpan.FromMinutes(1)
                         : remaining;
-                    Monitor.Wait(_sync, waitSlice);
+                    _waiterCount++;
+                    try
+                    {
+                        Monitor.Wait(_sync, waitSlice);
+                    }
+                    finally
+                    {
+                        _waiterCount--;
+                    }
                 }
             }
         }
@@ -378,15 +427,25 @@ public sealed class RingScratchWorkspace : IDisposable
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
             bool found = false;
-            for (ulong s = _tailSeq; s < _headSeq; s++)
+            int tailCheckIdx = (int)(_tailSeq & (ulong)_leaseMask);
+            if (_tailSeq < _headSeq && _leases[tailCheckIdx].State == 1 && _leases[tailCheckIdx].Address == ptr.Address)
             {
-                int idx = (int)(s & (ulong)_leaseMask);
-                if (Volatile.Read(ref _leases[idx].State) == 1 && _leases[idx].Address == ptr.Address)
+                _leases[tailCheckIdx].State = 2;
+                _activeCount--;
+                found = true;
+            }
+            else
+            {
+                for (ulong s = _tailSeq; s < _headSeq; s++)
                 {
-                    Volatile.Write(ref _leases[idx].State, 2);
-                    _activeCount--;
-                    found = true;
-                    break;
+                    int idx = (int)(s & (ulong)_leaseMask);
+                    if (_leases[idx].State == 1 && _leases[idx].Address == ptr.Address)
+                    {
+                        _leases[idx].State = 2;
+                        _activeCount--;
+                        found = true;
+                        break;
+                    }
                 }
             }
 
@@ -398,7 +457,7 @@ public sealed class RingScratchWorkspace : IDisposable
             while (_tailSeq < _headSeq)
             {
                 int tailIdx = (int)(_tailSeq & (ulong)_leaseMask);
-                if (Volatile.Read(ref _leases[tailIdx].State) != 2)
+                if (_leases[tailIdx].State != 2)
                 {
                     break;
                 }
@@ -406,16 +465,20 @@ public sealed class RingScratchWorkspace : IDisposable
                 _leases[tailIdx].Address = IntPtr.Zero;
                 _leases[tailIdx].StartInRing = 0;
                 _leases[tailIdx].Size = 0;
-                Volatile.Write(ref _leases[tailIdx].State, 0);
+                _leases[tailIdx].State = 0;
                 Volatile.Write(ref _leases[tailIdx].Turn, (long)(_tailSeq + (ulong)_leaseCapacity));
                 _tailSeq++;
             }
 
-            ulong newReadOffset = _activeCount == 0
+            _readOffset.Value = _activeCount == 0
                 ? _writePos
                 : _leases[(int)(_tailSeq & (ulong)_leaseMask)].StartInRing;
-            Volatile.Write(ref _readOffset.Value, newReadOffset);
-            Monitor.PulseAll(_sync);
+
+            if (_waiterCount > 0)
+            {
+                Monitor.PulseAll(_sync);
+            }
+
             return true;
         }
     }

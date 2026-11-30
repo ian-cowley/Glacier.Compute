@@ -155,9 +155,14 @@ public sealed class ShaderPipeline
 
     private static int ComputeLookupHashCode(ReadOnlySpan<Instruction> instructions, ShaderStage stage, byte flagsMask)
     {
-        ulong fnv = ComputeInstructionsHash(instructions, stage);
-        ulong mixed = (fnv ^ (flagsMask * 0x9E3779B97F4A7C15UL)) * 1099511628211UL;
-        return unchecked((int)(mixed ^ (mixed >> 32)));
+        ulong hash = 14695981039346656037UL ^ (ulong)stage ^ ((ulong)flagsMask << 8);
+        ReadOnlySpan<ulong> words = MemoryMarshal.Cast<Instruction, ulong>(instructions);
+        for (int i = 0; i < words.Length; i++)
+        {
+            hash ^= words[i];
+            hash *= 0x9E3779B97F4A7C15UL;
+        }
+        return unchecked((int)(hash ^ (hash >> 32)));
     }
 
     private sealed record class CacheEntry(KernelCacheKey Key, ComputeKernel Kernel);
@@ -182,7 +187,7 @@ public sealed class ShaderPipeline
             return Stage == other.Stage
                 && FlagsMask == other.FlagsMask
                 && HashCode == other.HashCode
-                && Instructions.AsSpan().SequenceEqual(other.Instructions);
+                && MemoryMarshal.AsBytes(Instructions.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(other.Instructions.AsSpan()));
         }
 
         public override bool Equals(object? obj) => obj is KernelCacheKey other && Equals(other);
@@ -219,7 +224,7 @@ public sealed class ShaderPipeline
             return alternate.Stage == other.Stage
                 && alternate.FlagsMask == other.FlagsMask
                 && alternate.HashCode == other.HashCode
-                && alternate.Instructions.SequenceEqual(other.Instructions);
+                && MemoryMarshal.AsBytes(alternate.Instructions).SequenceEqual(MemoryMarshal.AsBytes(other.Instructions.AsSpan()));
         }
 
         public int GetHashCode(KernelLookupKey alternate) => alternate.HashCode;

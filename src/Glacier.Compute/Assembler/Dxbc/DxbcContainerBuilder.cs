@@ -6,8 +6,8 @@
 namespace Glacier.Compute.Assembler.Dxbc;
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.IO;
 using System.Security.Cryptography;
 
 /// <summary>
@@ -52,43 +52,28 @@ public sealed class DxbcContainerBuilder
         }
 
         byte[] buffer = new byte[totalSize];
-        using var ms = new MemoryStream(buffer);
-        using var writer = new BinaryWriter(ms);
+        Span<byte> span = buffer;
 
-        // 1. Magic 'DXBC'
-        writer.Write(MagicFourCc);
+        // 1-5. Magic 'DXBC', zero-initialized 16-byte digest placeholder, Version (1), Total Size, Chunk Count
+        BinaryPrimitives.WriteUInt32LittleEndian(span[0..4], MagicFourCc);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[20..24], 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[24..28], (uint)totalSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[28..32], (uint)_chunks.Count);
 
-        // 2. Placeholder for 16-byte digest (offsets 4..19)
-        writer.Write(new byte[16]);
-
-        // 3. Version (1)
-        writer.Write((uint)1);
-
-        // 4. Total Size
-        writer.Write((uint)totalSize);
-
-        // 5. Chunk Count
-        writer.Write((uint)_chunks.Count);
-
-        // 6. Write chunk offsets
+        // 6-7. Chunk offset table and chunk payloads
         int currentChunkOffset = headerSize;
         for (int i = 0; i < _chunks.Count; i++)
         {
-            writer.Write((uint)currentChunkOffset);
-            currentChunkOffset += 8 + _chunks[i].Data.Length;
-        }
-
-        // 7. Write chunks
-        for (int i = 0; i < _chunks.Count; i++)
-        {
             var chunk = _chunks[i];
-            writer.Write(chunk.FourCc);
-            writer.Write((uint)chunk.Data.Length);
-            writer.Write(chunk.Data);
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(32 + (i * 4), 4), (uint)currentChunkOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(currentChunkOffset, 4), chunk.FourCc);
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(currentChunkOffset + 4, 4), (uint)chunk.Data.Length);
+            chunk.Data.CopyTo(span.Slice(currentChunkOffset + 8));
+            currentChunkOffset += 8 + chunk.Data.Length;
         }
 
         // 8. Compute unsigned integrity digest over container body (byte 20 onwards)
-        MD5.HashData(buffer.AsSpan(20), buffer.AsSpan(4, 16));
+        MD5.HashData(span[20..], span.Slice(4, 16));
 
         return buffer;
     }
@@ -120,9 +105,36 @@ public sealed class DxbcContainerBuilder
         uint threadsY = 1,
         uint threadsZ = 1)
     {
-        var builder = new DxbcContainerBuilder();
-        builder.AddChunk(DxilChunkEmitter.CreateDxilChunkFromBitcode(stage, precompiledBitcode));
-        builder.AddChunk(DxilChunkEmitter.CreatePsv0Chunk(stage, threadsX, threadsY, threadsZ));
-        return builder.Build();
+        DxilChunkEmitter.ValidateBitcodeHeader(precompiledBitcode);
+
+        const int headerSize = 32 + (2 * 4); // 40 bytes
+        int alignedBitcodeLen = (precompiledBitcode.Length + 3) & ~3;
+        int dxilPayloadLen = 16 + alignedBitcodeLen;
+        const int psvPayloadLen = 32;
+
+        int dxilChunkOffset = headerSize;
+        int psvChunkOffset = dxilChunkOffset + 8 + dxilPayloadLen;
+        int totalSize = psvChunkOffset + 8 + psvPayloadLen;
+
+        byte[] buffer = new byte[totalSize];
+        Span<byte> span = buffer;
+
+        BinaryPrimitives.WriteUInt32LittleEndian(span[0..4], MagicFourCc);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[20..24], 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[24..28], (uint)totalSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[28..32], 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[32..36], (uint)dxilChunkOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[36..40], (uint)psvChunkOffset);
+
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(dxilChunkOffset, 4), DxbcChunk.FourCcDxil);
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(dxilChunkOffset + 4, 4), (uint)dxilPayloadLen);
+        DxilChunkEmitter.WriteDxilPayload(span.Slice(dxilChunkOffset + 8, dxilPayloadLen), stage, precompiledBitcode, 6, 0);
+
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(psvChunkOffset, 4), DxbcChunk.FourCcPsv0);
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(psvChunkOffset + 4, 4), (uint)psvPayloadLen);
+        DxilChunkEmitter.WritePsv0Payload(span.Slice(psvChunkOffset + 8, psvPayloadLen), stage, threadsX, threadsY, threadsZ);
+
+        MD5.HashData(span[20..], span.Slice(4, 16));
+        return buffer;
     }
 }
