@@ -20,7 +20,7 @@
 
 ### 2.2 NVIDIA PTX 8.0 (`PtxEmitter`, `PtxKernelBuilder`, `CudaDriver`)
 
-- Emits `.version 8.0` kernels targeting `sm_90` by default (configurable via `targetArch`) with four kernel parameters (`param_input_a`, `param_input_b`, `param_output`, `param_n`) and 4 KB of `.shared` scratch (`smem_workspace[4096]`).
+- Emits `.version 8.0` kernels targeting `sm_90` by default (configurable via `targetArch`) with four kernel parameters (`param_input_a`, `param_input_b`, `param_output`, `param_n`) and 4 KB of `.shared` scratch (`smem_workspace[4096]`). `PtxEmitter.Emit` uses `[SkipLocalsInit]` and a `SpanCharWriter` over `stackalloc char[4096]` (spilling to `ArrayPool<char>.Shared`) to avoid intermediate string allocations.
 - `CuDriver` loads `nvcuda.dll` or `libcuda.so.1` lazily through `NativeLibrary.TryLoad` and stores native entry points as `delegate* unmanaged` pointers, using stack-allocated UTF-8 buffers (`stackalloc byte[...]`) for zero heap allocation on `cuModuleLoadDataEx` and `cuModuleGetFunction`.
 
 ### 2.3 Khronos SPIR-V 1.6 (`SpirvBinaryEmitter`, `SpirvValidator`)
@@ -37,7 +37,7 @@
 
 ### 2.4 DXBC Packager (`DxbcContainerBuilder`, `DxbcContainerReader`)
 
-`DxbcContainerBuilder.PackagePrecompiledShader` wraps precompiled DXC LLVM 3.7 bitcode (`0xDEC04342` / `0x0B17C0DE`) in a 16-byte `DXIL` header chunk plus a `PSV0` pipeline state validation chunk, writing container bytes with an MD5 structural digest at bytes `[4..19]`. `DxbcContainerReader.Parse` validates chunk bounds without trusting unverified lengths.
+`DxbcContainerBuilder.PackagePrecompiledShader` wraps precompiled DXC LLVM 3.7 bitcode (`0xDEC04342` / `0x0B17C0DE`) in a 16-byte `DXIL` header chunk plus a `PSV0` pipeline state validation chunk, writing directly into a single `Span<byte>` with `MD5.HashData` at bytes `[4..19]` and zero intermediate stream allocations. `DxbcContainerReader.Parse` validates chunk bounds without trusting unverified lengths.
 
 ---
 
@@ -54,13 +54,13 @@ DeviceMemoryPool
 When constructed from an external arena `(baseAddress, byteLength, releaseAction)`, `DeviceMemoryPool` partitions the range into 64 KB-aligned disjoint sub-arenas (~12.5% `SlabTier`, ~12.5% `ScratchTier`, ~50% `BuddyTier`, and ~25% `VirtualTier`) and invokes `releaseAction(baseAddress)` once on disposal.
 
 In standalone host mode:
-- `SlabAllocator` allocates each `SlabBin` lazily upon first request for that size bin.
-- `BuddyAllocator` allocates a single 4 KB-aligned host arena and maintains host-side free lists.
+- `SlabAllocator` selects bins in O(1) via `log2`, allocates each `SlabBin` lazily on first request, and frees slots via wait-free `Interlocked.And`.
+- `BuddyAllocator` allocates a single 4 KB-aligned host arena and uses dense hierarchical bitsets (`_freeBits`, `_firstHintWord`, `_nonEmptyOrdersMask`, `_blockOrders`) with `Lock`-guarded companion coalescing for arenas up to 32 GB (`262,144` leaf blocks), falling back to sparse sets above 32 GB.
 - `VirtualMemoryReservoir` reserves address space with `MEM_RESERVE | PAGE_NOACCESS` (Windows) or `mmap(PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS)` (Linux `0x20` / macOS `0x1000`), commits pages only on `Allocate` (`MEM_COMMIT` / `mprotect(PROT_READ | PROT_WRITE)`), and releases physical pages on `Free` (`MEM_DECOMMIT` / `madvise(MADV_DONTNEED)` + `mprotect(PROT_NONE)`).
-- `RingScratchWorkspace` updates slot turns and ring offsets atomically via `Interlocked.CompareExchange` so concurrent threads cannot claim overlapping wrap spans.
+- `RingScratchWorkspace` tracks exact physical wrap intervals in a circular `LeaseSlot` ring using a fast non-blocking path, O(1) FIFO tail lease release, and `PaddedCursor` cacheline isolation.
 
 ---
 
 ## 4. Distributed Ring AllReduce (`Glacier.Compute.Distrib`)
 
-`DistributedContext` partitions an $M$-element `Memory<float>` buffer across $N$ ranks (`baseChunk = M / N`, first `M % N` ranks take `+1` element). Each reduction executes $N - 1$ concurrent send/receive steps combining incoming slices with `SimdAccumulator` (`Vector512<float>`, `Vector256<float>`, `Vector128<float>`, scalar tail), followed by $N - 1$ all-gather broadcast steps over either `InMemoryRingTransport` channels or `RingSocketTransport` TCP framing.
+`DistributedContext` partitions an $M$-element `Memory<float>` buffer across $N$ ranks (`baseChunk = M / N`, first `M % N` ranks take `+1` element). Each reduction executes $N - 1$ concurrent send/receive steps combining incoming slices with `SimdAccumulator` (cascading `Vector512<float>` -> `Vector256<float>` -> `Vector128<float>` -> scalar tail), followed by $N - 1$ all-gather broadcast steps over either `ArrayPool<float>.Shared`-backed `PooledSlice` channels (`InMemoryRingTransport`) or `RingSocketTransport` TCP framing.

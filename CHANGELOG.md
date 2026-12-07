@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.1.2 (2026-11-30)
+
+- **Zero-Allocation / Span Shader Emitters & Cache Lookup (`PtxEmitter`, `SpirvBinaryEmitter`, `DxbcContainerBuilder`, `DxilChunkEmitter`, `ShaderPipeline`):**
+  - Switched `PtxEmitter.Emit` to `[SkipLocalsInit]` with a stack-allocated `SpanCharWriter` (`stackalloc char[4096]` spilling to `ArrayPool<char>.Shared`) and span register maps (`2.81 us` / `355.6K ops/s` for 32 instructions).
+  - Updated `SpirvBinaryEmitter.EmitModule` to slice `_words.AsSpan(0, _wordCount)` directly (`1.62 us` / `617.5K ops/s`), `DxbcContainerBuilder.PackagePrecompiledShader` to write `DXIL` + `PSV0` chunks and `MD5.HashData` directly into a `Span<byte>` without intermediate streams (`627.9 ns`), and `ShaderPipeline` lookup to `306.7 ns`.
+- **Faster Slab, Buddy & Ring Sub-Allocators (`SlabAllocator`, `BuddyAllocator`, `RingScratchWorkspace`):**
+  - Optimized `SlabAllocator` with O(1) `log2` bin selection and wait-free `Interlocked.And` free (`68.85 -> 42.84 ns`).
+  - Added dense hierarchical bitsets (`_freeBits`, `_firstHintWord`, `_nonEmptyOrdersMask`, `_blockOrders`) with `Lock`-guarded companion coalescing to `BuddyAllocator` for arenas up to `32 GB` (`262,144` leaf blocks), cutting 256 KB alloc+free latency from `521.48 -> 158.19 ns`.
+  - Added a fast non-blocking allocation path and O(1) FIFO tail lease release (`_leases`) to `RingScratchWorkspace` (`139.58 -> 75.22 ns`).
+- **Pooled Ring AllReduce & Cascading SIMD Accumulation (`InMemoryRingTransport`, `DistributedContext`, `SimdAccumulator`):**
+  - Switched `InMemoryRingTransport` to `ArrayPool<float>.Shared`-backed `PooledSlice` channels (`0.243 -> 0.139 ms/step` on 4-node 256 KB ring AllReduce) with cascading `Vector512` -> `Vector256` -> `Vector128` reductions in `SimdAccumulator` (`3.24 us`, `161.63 GB/s`).
+- **Benchmarks & CI:** Updated Release measurements in `README.md` and `docs/benchmarks.md`, and trimmed `.github/workflows/publish-nuget.yml`.
+
 ## v1.1.0
 
 - **SPIR-V 1.6 Compute Module Emission & Validation:** Added `StorageBuffer` descriptor bindings (`set=0, binding=0..2`), `PushConstant` (`param_n`), `Workgroup` shared memory, `GLSL.std.450` math instructions (`Fma`, `FAbs`, `FMin`, `FMax`, `Sqrt`, `InverseSqrt`, `Exp`, `Log`, `Tanh`), `OpGroupNonUniformShuffleXor`, `OpAtomicFAddEXT`, compute-stage built-in guards, single-block CFG termination, and `SpirvValidator` bounds checks.

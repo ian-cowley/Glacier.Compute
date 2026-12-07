@@ -178,16 +178,16 @@ External arena construction requires at least `DeviceMemoryPool.MinimumExternalA
 
 | Allocator | Range / Behavior | Key Methods & Properties |
 | :--- | :--- | :--- |
-| **`SlabAllocator`** | 9 bins (`256 B` to `64 KB` in `SlabAllocator.BinSizes`) | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `TotalCommittedBytes`, `ActiveAllocatedBytes` |
-| **`BuddyAllocator`** | `128 KB` (`MinBlockSize`) to `32 MB` (`MaxBlockSize`, `9` orders) | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `GetOrderForSize`, `GetBlockSize`, `AllocatedBytes` |
+| **`SlabAllocator`** | 9 bins (`256 B` to `64 KB` in `SlabAllocator.BinSizes`); O(1) `log2` bin lookup + wait-free `Interlocked.And` free | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `TotalCommittedBytes`, `ActiveAllocatedBytes` |
+| **`BuddyAllocator`** | `128 KB` (`MinBlockSize`) to `32 MB` (`MaxBlockSize`, `9` orders); dense hierarchical bitsets up to 32 GB (`262,144` leaf blocks) + `Lock` coalescing | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `GetOrderForSize`, `GetBlockSize`, `AllocatedBytes` |
 | **`VirtualMemoryReservoir`** | Zero-RSS virtual reserve (`VirtualAlloc`/`mmap`) | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `TotalReservedBytes`, `TotalCommittedBytes` |
-| **`RingScratchWorkspace`** | Lock-free circular scratch bump (`64 B` aligned) | `Allocate`, `TryAllocate` (with optional `TimeSpan timeout`), `Free`, `Contains`, `CurrentOffset` |
+| **`RingScratchWorkspace`** | Circular scratch bump (`64 B` aligned) with fast non-blocking path & O(1) FIFO tail lease release | `Allocate`, `TryAllocate` (with optional `TimeSpan timeout`), `Free`, `Contains`, `CurrentOffset` |
 
 ---
 
 ## 5. Distributed Ring AllReduce (`Glacier.Compute.Distrib`)
 
-`DistributedContext` runs two-phase ring AllReduce (`ReductionOp`: `Sum`, `Average`, `Min`, `Max`) using `SimdAccumulator`:
+`DistributedContext` runs two-phase ring AllReduce (`ReductionOp`: `Sum`, `Average`, `Min`, `Max`) using `SimdAccumulator` (`Vector512` -> `Vector256` -> `Vector128`) and `ArrayPool<float>.Shared`-backed `PooledSlice` channels in `InMemoryRingTransport`:
 
 ```csharp
 using Glacier.Compute;
