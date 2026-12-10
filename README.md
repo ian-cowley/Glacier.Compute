@@ -2,11 +2,12 @@
 
 # Glacier.Compute
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)](https://dotnet.microsoft.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
+[![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
 [![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Compute` is a pure C# shader bytecode assembler, multi-tier memory sub-allocator, and ring AllReduce library for .NET 10.
+`Glacier.Compute` is a pure C# shader bytecode assembler, multi-tier memory sub-allocator, and ring AllReduce library for .NET 10+.
 
 Use it when your .NET application needs to emit GPU compute shaders in memory without launching `nvcc` or `glslc`, sub-allocate pre-allocated VRAM or host arenas in tens of nanoseconds instead of calling `cuMemAlloc` per tensor, or synchronize float buffers across CPU or socket ranks with SIMD vector reductions.
 
