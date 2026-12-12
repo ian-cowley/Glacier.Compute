@@ -94,6 +94,10 @@ The planner sorts intervals by byte footprint descending and packs each tensor i
 
 ### 3.4 Apple Metal 3.1 MSL (`MslEmitter`)
 
+> [!NOTE]
+> `MslEmitter` output is structurally tested only in xUnit and has not yet been compiled by `xcrun metal` on Apple hardware.
+> Local `ptxas` (`CUDA 13.3`) and `spirv-val` (`SPIRV-Tools v2026.1`) validated all lowered PTX 8.0 and SPIR-V 1.6 kernels with `exit=0`.
+
 `MslEmitter` emits pure `-std=metal3.1` compute shaders in memory:
 
 - **`MslEmitter.Emit`:** Translates low-level `Instruction` streams to `kernel void` shaders with bounds checks, `threadgroup` memory, `threadgroup_barrier`, `simd_shuffle_xor`, and `atomic_fetch_add_explicit`.

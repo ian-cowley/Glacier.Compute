@@ -66,3 +66,16 @@ Measured with `BenchmarkDotNet v0.15.8` (`IterationCount=3, WarmupCount=3, Launc
 | :--- | :--- | :---: | :--- |
 | `SimdAccumulator.Accumulate` (`Sum`) | `65,536` floats (`256 KB`) | 10,000 | **3.24 μs** (**161.63 GB/s**) |
 | `DistributedAllReduce.ExecuteClusterAsync` | 4-node in-memory ring, `256 KB` | 200 | **0.139 ms / step** |
+
+---
+
+## 3. Shader Toolchain Validation Results
+
+Validated all 4 lowered fused kernels (`FusedGemmEpilogue` with GELU, `FusedGemmEpilogue` without bias activation, `FusedResidualLayerNorm`, and `FusedElementwiseChain`) from `GraphCompiler.Compile`:
+
+| Backend | Tool & Version | Command / Target | Result |
+| :--- | :--- | :--- | :--- |
+| **PTX 8.0** | `ptxas` (`CUDA 13.3 V13.3.33`) | `ptxas -arch=sm_90 <kernel>.ptx -o <kernel>.cubin` | **4 / 4 passed (`exit=0`)** |
+| **SPIR-V 1.6** | `spirv-val` (`SPIRV-Tools v2026.1`) | `spirv-val --target-env spv1.6 <kernel>.spv` | **4 / 4 passed (`exit=0`)** |
+| **SPIR-V (Vulkan 1.3)** | `spirv-val` (`SPIRV-Tools v2026.1`) | `spirv-val --target-env vulkan1.3 <kernel>.spv` | **4 / 4 passed (`exit=0`)** |
+| **Metal 3.1 MSL** | Structurally tested only | `Glacier.Compute.Tests` (`MslAndMultiBackendLoweringTests`) | Not yet compiled by `xcrun metal` |

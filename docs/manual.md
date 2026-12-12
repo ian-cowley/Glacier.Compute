@@ -151,6 +151,10 @@ if (!SpirvValidator.Validate(spirv.Span, out string? error))
 
 ### Emitting Apple Metal 3.1 MSL (`MslEmitter`)
 
+> [!NOTE]
+> Metal 3.1 shader output is structurally tested only in `Glacier.Compute.Tests`.
+> Run `xcrun -sdk macosx metal` on macOS to compile and verify generated `.metal` files on Apple Silicon hardware.
+
 Use `MslEmitter` to generate Metal 3.1 compute shaders from instruction spans or fused IR operators:
 
 ```csharp

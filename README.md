@@ -82,6 +82,14 @@ flowchart LR
 - `CudaDriver` dynamically loads `nvcuda.dll` or `libcuda.so.1` through `delegate* unmanaged` pointers.
 - Direct IR-to-DXIL generation (`ShaderBytecodeBuilder.BuildDxil`) throws `NotSupportedException` because retail D3D12 drivers require external DXC signing.
 
+## Backend Toolchain Validation
+
+| Backend | Validation Status | Details |
+| :--- | :--- | :--- |
+| **NVIDIA PTX 8.0 (`PtxEmitter`)** | Verified locally (`ptxas` `exit=0`) | Assembled all 4 lowered Transformer FFN kernels via CUDA `13.3` `ptxas -arch=sm_90` |
+| **Khronos SPIR-V 1.6 (`SpirvBinaryEmitter`)** | Verified locally (`spirv-val` `exit=0`) | Validated all 4 lowered kernels via `SPIRV-Tools v2026.1` (`spv1.6` and `vulkan1.3`) |
+| **Apple Metal 3.1 MSL (`MslEmitter`)** | Structurally tested only | Verified via xUnit pattern checks; not yet compiled by `xcrun metal` on macOS |
+
 ## Benchmarks
 
 Measured with `BenchmarkDotNet v0.15.8` (`--job short`) and `--quick` on an AMD Ryzen AI 9 HX 370 (`.NET 10.0.15`, Windows 11):
