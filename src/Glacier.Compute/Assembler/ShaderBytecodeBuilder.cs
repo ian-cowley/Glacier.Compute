@@ -7,6 +7,7 @@ namespace Glacier.Compute.Assembler;
 
 using System;
 using Glacier.Compute.Assembler.Dxbc;
+using Glacier.Compute.Assembler.Metal;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Assembler.SpirV;
 
@@ -37,5 +38,13 @@ public sealed class ShaderBytecodeBuilder : IShaderBytecodeBuilder
     public string BuildPtx(ReadOnlySpan<Instruction> instructions)
     {
         return PtxEmitter.Emit(instructions);
+    }
+
+    /// <summary>
+    /// Compiles Apple Metal Shading Language (MSL 3.1) compute shader source for the specified instructions.
+    /// </summary>
+    public string BuildMsl(ReadOnlySpan<Instruction> instructions, string kernelName = "glacier_compute_kernel")
+    {
+        return MslEmitter.Emit(instructions, kernelName);
     }
 }

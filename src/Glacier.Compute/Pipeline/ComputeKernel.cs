@@ -28,6 +28,9 @@ public sealed class ComputeKernel
     /// <summary>Gets the DirectX Container (DXBC) containing DXIL bitcode, if built.</summary>
     public ReadOnlyMemory<byte>? DxilContainer { get; }
 
+    /// <summary>Gets the Apple Metal Shading Language (MSL 3.1) source, if built.</summary>
+    public string? MslSource { get; }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ComputeKernel"/> class.
     /// </summary>
@@ -37,11 +40,26 @@ public sealed class ComputeKernel
         string? ptxAssembly,
         ReadOnlyMemory<byte>? spirvBytecode,
         ReadOnlyMemory<byte>? dxilContainer)
+        : this(name, stage, ptxAssembly, spirvBytecode, dxilContainer, mslSource: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ComputeKernel"/> class including optional Metal 3.1 source.
+    /// </summary>
+    public ComputeKernel(
+        string name,
+        ShaderStage stage,
+        string? ptxAssembly,
+        ReadOnlyMemory<byte>? spirvBytecode,
+        ReadOnlyMemory<byte>? dxilContainer,
+        string? mslSource)
     {
         Name = name;
         Stage = stage;
         PtxAssembly = ptxAssembly;
         SpirvBytecode = spirvBytecode;
         DxilContainer = dxilContainer;
+        MslSource = mslSource;
     }
 }

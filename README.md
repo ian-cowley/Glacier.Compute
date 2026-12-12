@@ -7,9 +7,9 @@
 [![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
 [![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Compute` is a pure C# shader bytecode assembler, multi-tier memory sub-allocator, and ring AllReduce library for .NET 10+.
+`Glacier.Compute` is a pure C# SSA graph compiler, shader bytecode assembler, arena sub-allocator, and ring AllReduce library for .NET 10+.
 
-Use it when your .NET application needs to emit GPU compute shaders in memory without launching `nvcc` or `glslc`, sub-allocate pre-allocated VRAM or host arenas in tens of nanoseconds instead of calling `cuMemAlloc` per tensor, or synchronize float buffers across CPU or socket ranks with SIMD vector reductions.
+Use it to differentiate and fuse compute graphs, pack static arenas without aliasing, and emit PTX 8.0, SPIR-V 1.6, or Metal 3.1 shaders in memory.
 
 ## Install
 
@@ -20,79 +20,92 @@ dotnet add package Glacier.Compute
 ## Quick Start
 
 ```csharp
-using Glacier.Compute;
-using Glacier.Compute.Assembler;
+using System.Collections.Generic;
+using Glacier.Compute.Compiler;
+using Glacier.Compute.Ir;
 using Glacier.Compute.Memory;
-using Glacier.Compute.Pipeline;
 
-// 1. Assemble PTX 8.0 and SPIR-V 1.6 bytecode in memory
-var pipeline = new ShaderPipeline();
-var instructions = new Instruction[]
-{
-    new((int)ComputeOpcode.GlobalId, 0, 0, 0),
-    new((int)ComputeOpcode.LoadGlobal, 0, 0, 1),
-    new((int)ComputeOpcode.LoadGlobal, 1, 0, 2),
-    new((int)ComputeOpcode.Add, 1, 2, 3),
-    new((int)ComputeOpcode.StoreGlobal, 3, 0, 0),
-    new((int)ComputeOpcode.Return, 0, 0, 0)
-};
+// 1. Build an SSA compute graph
+var builder = new IrGraphBuilder("transformer_mlp");
+IrValue x = builder.Input("x", IrShape.Matrix(4, 8));
+IrValue w = builder.Input("w", IrShape.Matrix(8, 8));
+IrValue bias = builder.Input("bias", IrShape.Vector(8));
 
-ComputeKernel kernel = pipeline.Compile("vector_add", ShaderStage.Compute, instructions);
-string ptx = kernel.PtxAssembly!;
-ReadOnlyMemory<byte> spirv = kernel.SpirvBytecode!.Value;
+IrValue hidden = builder.Gelu(builder.Add(builder.MatMul(x, w), bias));
+IrValue output = builder.Add(builder.LayerNorm(hidden), x);
+IrGraph graph = builder.Build(output);
 
-// 2. Sub-allocate an unmanaged host pool or an external GPU VRAM arena
-using var pool = new DeviceMemoryPool(
-    buddyArenaBytes: 16 * 1024 * 1024,
-    virtualReserveBytes: 256 * 1024 * 1024,
-    scratchBytes: 4 * 1024 * 1024);
+// 2. Fold constants, fuse operators, plan static memory, and lower to PTX + SPIR-V + MSL
+CompiledGraphPlan plan = GraphCompiler.Compile(graph);
+string metalLibrary = plan.CombinedMslLibrary;
+string ptxStep0 = plan.Steps[0].Kernel.PtxAssembly!;
+ReadOnlyMemory<byte> spirvStep0 = plan.Steps[0].Kernel.SpirvBytecode!.Value;
 
-DevicePointer block = pool.Allocate(4096, MemoryCategory.SlabSmall);
-pool.Free(block);
-
-using ScratchWorkspace scratch = pool.RentScratchWorkspace(65536);
-IntPtr scratchPtr = scratch.Pointer;
+// 3. Bind the planned arena into a multi-tier DeviceMemoryPool
+using var pool = new DeviceMemoryPool(buddyArenaBytes: 16 * 1024 * 1024);
+using ArenaLease arena = plan.MemoryPlan.BindArena(pool);
 ```
 
 ## What You Can Do
 
 | Subsystem | Capabilities | Key Types |
 | :--- | :--- | :--- |
-| **In-Memory Shader Assembler** | Emits PTX 8.0, validated SPIR-V 1.6 compute modules, DXBC packaging for precompiled DXIL, and AOT CUDA driver calls | `ShaderPipeline`, `PtxEmitter`, `PtxKernelBuilder`, `SpirvBinaryEmitter`, `SpirvValidator`, `DxbcContainerBuilder`, `CudaDriver` |
-| **Multi-Tier Arena Allocator** | Sub-allocates caller-owned VRAM or unmanaged host memory across slabs, buddy blocks, virtual pages, and CAS scratch rings | `DeviceMemoryPool`, `SlabAllocator`, `BuddyAllocator`, `VirtualMemoryReservoir`, `RingScratchWorkspace`, `ScratchWorkspace` |
-| **Distributed Ring AllReduce** | Two-phase scatter-reduce and all-gather over in-memory channels or TCP sockets with AVX-512/AVX2/NEON accumulation | `DistributedAllReduce`, `DistributedContext`, `SimdAccumulator`, `InMemoryRingTransport`, `RingSocketTransport` |
+| **SSA Graph IR & Autodiff** | Builds typed SSA graphs, runs reverse-mode differentiation, and evaluates reference outputs on CPU | `IrGraph`, `IrGraphBuilder`, `IrAutodiff`, `IrReferenceEvaluator` |
+| **Optimizing Compiler** | Runs constant folding, dead code elimination, GEMM/LayerNorm/elementwise fusion, and static arena planning | `GraphCompiler`, `ConstantFoldingPass`, `DeadCodeEliminationPass`, `OperatorFusionPass`, `StaticMemoryPlanner` |
+| **Multi-Backend Assembler** | Emits PTX 8.0, validated SPIR-V 1.6, Apple Metal 3.1 MSL (`simdgroup_matrix`), and DXBC containers | `PtxEmitter`, `SpirvBinaryEmitter`, `MslEmitter`, `DxbcContainerBuilder`, `ShaderPipeline` |
+| **Multi-Tier Arena Allocator** | Sub-allocates caller-owned VRAM or unmanaged host memory across slabs, buddy blocks, virtual pages, and rings | `DeviceMemoryPool`, `SlabAllocator`, `BuddyAllocator`, `VirtualMemoryReservoir`, `RingScratchWorkspace` |
+| **Distributed Ring AllReduce** | Runs scatter-reduce and all-gather over in-memory channels or TCP sockets with SIMD accumulation | `DistributedAllReduce`, `DistributedContext`, `SimdAccumulator`, `InMemoryRingTransport`, `RingSocketTransport` |
+
+## Architecture Overview
+
+```mermaid
+%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+flowchart LR
+    IR["SSA IrGraph\n(IrGraphBuilder / IrAutodiff)"] --> Passes["Compiler Passes\n(ConstantFold, DCE, Fusion)"]
+    Passes --> Planner["StaticMemoryPlanner\n(Non-Aliasing Arena)"]
+    Passes --> Lowering["IrBackendLowering\n(PTX 8.0 / SPIR-V 1.6 / MSL 3.1)"]
+    Planner --> Pool["DeviceMemoryPool\n(Slab / Buddy / Virtual / Ring)"]
+    Lowering --> Targets["GPU Targets\n(CUDA / Vulkan / Metal 3.1)"]
+
+    style IR fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
+    style Passes fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
+    style Planner fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
+    style Pool fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
+    style Lowering fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
+    style Targets fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
+```
 
 ## Platform & Compatibility
 
-- Targets `.NET 10` (`<IsAotCompatible>true</IsAotCompatible>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`) with zero third-party package dependencies.
-- `PtxEmitter`, `SpirvBinaryEmitter`, `DeviceMemoryPool`, and `DistributedAllReduce` run on Windows and Linux without an installed GPU SDK.
-- `CudaDriver` dynamically resolves `nvcuda.dll` or `libcuda.so.1` via native function pointers (`delegate* unmanaged`).
-- Retail Direct3D 12 drivers require external DXC compilation and `dxil.dll` validator signing, so direct IR-to-DXIL synthesis (`DxilChunkEmitter.CreateDxilChunk` / `ShaderBytecodeBuilder.BuildDxil`) throws `NotSupportedException` and `ShaderPipeline.Compile` defaults `includeDxil: false`.
+- Targets `.NET 10` (`<IsAotCompatible>true</IsAotCompatible>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`) with zero third-party runtime dependencies.
+- `GraphCompiler`, `IrAutodiff`, `PtxEmitter`, `SpirvBinaryEmitter`, `MslEmitter`, and `DeviceMemoryPool` run on Windows and Linux without an installed GPU SDK.
+- `CudaDriver` dynamically loads `nvcuda.dll` or `libcuda.so.1` through `delegate* unmanaged` pointers.
+- Direct IR-to-DXIL generation (`ShaderBytecodeBuilder.BuildDxil`) throws `NotSupportedException` because retail D3D12 drivers require external DXC signing.
 
 ## Benchmarks
 
-Measured with `dotnet run --project benchmarks/Glacier.Compute.Benchmarks/Glacier.Compute.Benchmarks.csproj -c Release -- --quick` on an AMD Ryzen AI 9 HX 370 (`.NET 10.0.15`, Windows 11):
+Measured with `BenchmarkDotNet v0.15.8` (`--job short`) and `--quick` on an AMD Ryzen AI 9 HX 370 (`.NET 10.0.15`, Windows 11):
 
-| Operation | Measured Result | Notes |
-| :--- | ---: | :--- |
-| `PtxEmitter.Emit` (32 instructions) | **2.81 μs** (`355.6K ops/s`) | Single-pass `SkipLocalsInit` PTX 8.0 text generation |
-| `SpirvBinaryEmitter.EmitModule` (32 instructions) | **1.62 μs** (`617.5K ops/s`) | Pre-encoded SPIR-V 1.6 word stream |
-| `DxbcContainerBuilder.PackagePrecompiledShader` | **627.9 ns** (`1.59M ops/s`) | Direct zero-stream DXIL + `PSV0` container |
-| `ShaderPipeline.Compile` (cached lookup) | **306.7 ns** (`3.26M ops/s`) | 64-bit word hash + `Span<byte>` comparison |
-| `SlabAllocator` (1 KB alloc + free) | **42.84 ns** | O(1) log2 bin selection + wait-free `Interlocked.And` free |
-| `BuddyAllocator` (256 KB alloc + free) | **158.19 ns** | Hierarchical bitset + `Lock` companion coalescing |
-| `VirtualMemoryReservoir` (1 MB commit + free) | **2.99–4.85 μs** | Zero-RSS reserve, OS page commit/decommit |
-| `RingScratchWorkspace` (4 KB alloc + free) | **75.22 ns** | O(1) FIFO tail lease release + fast non-blocking path |
-| `SimdAccumulator.Accumulate` (64K floats / 256 KB) | **3.24 μs** (`161.63 GB/s`) | Cascading `Vector512` -> `Vector256` -> `Vector128` `Sum` |
-| `DistributedAllReduce` (4-node ring, 256 KB) | **0.139 ms** / step | `ArrayPool`-backed `InMemoryRingTransport` + `DistributedContext` |
+| Operation | Measured Result | Allocated | Notes |
+| :--- | ---: | ---: | :--- |
+| `StaticMemoryPlanner.Plan` (fused block) | **368.9 ns** | 2.19 KB | Closed-interval liveness + 256 B arena packing |
+| `MslEmitter.EmitFusedGemmEpilogue` | **1.26 μs** | 15.79 KB | Metal 3.1 `simdgroup_matrix<float, 8, 8>` shader |
+| `MslEmitter.EmitFusedResidualLayerNorm` | **1.64 μs** | 18.60 KB | Metal 3.1 `simd_sum` + `rsqrt` kernel |
+| `OperatorFusionPass.Run` (Transformer block) | **8.43 μs** | 43.88 KB | Fuses GEMM+Bias+GELU, Residual+LayerNorm, and chains |
+| `GraphCompiler.Compile` (end-to-end 3 backends) | **45.10 μs** | 337.15 KB | Optimization, planning, PTX 8.0, SPIR-V 1.6, and MSL 3.1 |
+| `PtxEmitter.Emit` (32 instructions) | **2.81 μs** | — | Single-pass `SkipLocalsInit` PTX 8.0 generation (`--quick`) |
+| `SpirvBinaryEmitter.EmitModule` (32 instructions) | **1.62 μs** | — | Pre-encoded SPIR-V 1.6 word stream (`--quick`) |
+| `SlabAllocator` (1 KB alloc + free) | **42.84 ns** | 0 B | Wait-free `Interlocked.And` bitmask free (`--quick`) |
+| `BuddyAllocator` (256 KB alloc + free) | **158.19 ns** | 0 B | Hierarchical bitset + companion coalescing (`--quick`) |
+| `SimdAccumulator.Accumulate` (64K floats) | **3.24 μs** | 0 B | `Vector512` -> `Vector256` -> `Vector128` (`161.63 GB/s`) |
 
-See [docs/benchmarks.md](docs/benchmarks.md) for the full run details and BenchmarkDotNet suites.
+See [docs/benchmarks.md](docs/benchmarks.md) for full BenchmarkDotNet tables and reproduction commands.
 
 ## Documentation
 
-- [User Manual](docs/manual.md) — shader IR opcodes, external VRAM sub-allocation, all four memory tiers, and TCP/in-memory ring AllReduce
-- [Architecture](docs/architecture.md) — SPIR-V 1.6 binary framing, DXBC constraints, external arena partitioning, and transport design
-- [Benchmarks](docs/benchmarks.md) — full hardware/runtime spec and reproducible microbenchmark runs
+- [User Manual](docs/manual.md) — SSA IR, autodiff, fusion passes, memory planning, Metal 3.1 MSL, and ring AllReduce
+- [Architecture](docs/architecture.md) — IR compiler pipeline, C4 diagrams, backend emitters, and memory layout
+- [Benchmarks](docs/benchmarks.md) — hardware environment, BenchmarkDotNet results, and CLI recipes
 - [Changelog](CHANGELOG.md) — release notes
 
 ## License & Credits

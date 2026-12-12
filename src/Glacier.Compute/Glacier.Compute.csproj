@@ -12,11 +12,11 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Compute</PackageId>
-    <Version>1.1.2</Version>
-    <PackageReleaseNotes>v1.1.2: AVX-512 reduction and elementwise SIMD vectorization optimizations and streamlined CI.</PackageReleaseNotes>
+    <Version>1.2.0</Version>
+    <PackageReleaseNotes>v1.2.0: SSA Graph IR, reverse-mode IrAutodiff, optimization passes (constant folding, DCE, GEMM/LayerNorm/elementwise fusion), non-aliasing StaticMemoryPlanner, and multi-backend lowering to PTX 8.0, SPIR-V 1.6, and Apple Metal 3.1 MSL (simdgroup_matrix).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
-    <Description>Pure C# .NET 10 In-Memory Shader Bytecode Assembler (PTX 8.0, SPIR-V 1.6, DXBC Container Packager), Multi-Tier Device and Host Arena Sub-Allocator, and Distributed Ring AllReduce with SIMD Vectorization.</Description>
+    <Description>Pure C# .NET 10 SSA Graph IR, Reverse-Mode Autodiff, Operator Fusion Compiler, Static Memory Planner, In-Memory Shader Bytecode Assembler (PTX 8.0, SPIR-V 1.6, Metal 3.1 MSL, DXBC), Multi-Tier Device/Host Arena Sub-Allocator, and SIMD Ring AllReduce.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/ian-cowley/Glacier.Compute</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ian-cowley/Glacier.Compute.git</RepositoryUrl>

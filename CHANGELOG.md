@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.2.0 (2026-12-12)
+
+- **SSA Graph IR & Reverse-Mode Autodiff (`Glacier.Compute.Ir`):**
+  - Added immutable SSA graph types: `IrGraph`, `IrNode`, `IrValue`, `IrOpCode`, `IrDataType`, `IrShape`, and fluent `IrGraphBuilder` with static shape inference and NumPy broadcasting.
+  - Added `IrAutodiff` to differentiate forward SSA graphs into backward SSA graphs (`MatMul`, activations, `Softmax`, `LayerNorm`, reductions).
+  - Added `IrReferenceEvaluator` for deterministic CPU execution and numerical equivalence verification of unfused and fused graphs.
+- **Optimizing Compiler Passes & Static Memory Planner (`Glacier.Compute.Compiler`):**
+  - Added `ConstantFoldingPass`, `DeadCodeEliminationPass`, and `GraphPassPipeline`.
+  - Added `OperatorFusionPass` to fuse `MatMul + Bias + GELU/ReLU/SiLU` into `FusedGemmEpilogue`, `LayerNorm + ResidualAdd` (both post-norm and pre-norm) into `FusedResidualLayerNorm`, and convex elementwise DAGs into `FusedElementwiseChain`.
+  - Added `StaticMemoryPlanner` for closed-interval `[FirstDefStep, LastUseStep]` liveness analysis, 256-byte aligned non-aliasing arena packing, peak memory telemetry, and `DeviceMemoryPool` arena binding (`ArenaLease`).
+  - Added `GraphCompiler`, `CompiledGraphPlan`, and `IrBackendLowering` to optimize, plan, and lower graphs across all three shader backends.
+- **Apple Metal 3.1 MSL Emitter (`Glacier.Compute.Assembler.Metal`):**
+  - Added `MslEmitter` generating Metal 3.1 (`-std=metal3.1`) compute kernels from `Instruction` spans and fused IR nodes, including `simdgroup_matrix<float, 8, 8>` tiled `FusedGemmEpilogue`, `simd_sum` `FusedResidualLayerNorm`, and register-fused elementwise chains.
+  - Extended `ComputeKernel` (`MslSource`) and `ShaderBytecodeBuilder` (`BuildMsl`) additively while keeping all existing v1.1.x signatures unchanged.
+- **Benchmarks & Tests:**
+  - Added `CompilerAndIrBenchmarks` (`BenchmarkDotNet`) and expanded `Glacier.Compute.Tests` to `140` passing tests (`0` warnings, Native AOT + Trim analyzer clean).
+
 ## v1.1.2 (2026-11-30)
 
 - **Zero-Allocation / Span Shader Emitters & Cache Lookup (`PtxEmitter`, `SpirvBinaryEmitter`, `DxbcContainerBuilder`, `DxilChunkEmitter`, `ShaderPipeline`):**

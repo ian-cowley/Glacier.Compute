@@ -13,9 +13,12 @@ using BenchmarkDotNet.Running;
 using Glacier.Compute;
 using Glacier.Compute.Assembler;
 using Glacier.Compute.Assembler.Dxbc;
+using Glacier.Compute.Assembler.Metal;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Assembler.SpirV;
+using Glacier.Compute.Compiler;
 using Glacier.Compute.Distrib;
+using Glacier.Compute.Ir;
 using Glacier.Compute.Memory;
 using Glacier.Compute.Pipeline;
 
@@ -29,6 +32,12 @@ public static class Program
             return;
         }
 
+        if (args.Length > 0 && args[0] != "--full")
+        {
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
+            return;
+        }
+
         Console.WriteLine("===============================================================================");
         Console.WriteLine("Glacier.Compute High-Performance Microbenchmarks (.NET 10)");
         Console.WriteLine("===============================================================================");
@@ -38,7 +47,7 @@ public static class Program
         if (args.Length > 0 && args[0] == "--full")
         {
             Console.WriteLine("Running full BenchmarkDotNet suite...");
-            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args[1..]);
         }
     }
 
@@ -225,6 +234,60 @@ public static class Program
         sw.Stop();
         double ringMs = sw.Elapsed.TotalMilliseconds / ringIters;
         Console.WriteLine($"  [Ring AllReduce 4-Node 256KB] : {ringMs:F3} ms / step");
+
+        Console.WriteLine();
+        Console.WriteLine("-------------------------------------------------------------------------------");
+        Console.WriteLine("4. SSA IR Compiler, Operator Fusion, Static Memory Planner & Metal 3.1 MSL");
+        Console.WriteLine("-------------------------------------------------------------------------------");
+
+        var benchIr = new CompilerAndIrBenchmarks();
+        benchIr.Setup();
+
+        for (int i = 0; i < 100; i++)
+        {
+            _ = benchIr.OperatorFusion_TransformerBlock();
+            _ = benchIr.StaticMemoryPlanner_PlanFused();
+            _ = benchIr.MslEmitter_FusedGemmEpilogue();
+            _ = benchIr.GraphCompiler_FullEndToEnd_PtxSpirvMsl();
+        }
+
+        const int irIters = 2_000;
+        sw.Restart();
+        for (int i = 0; i < irIters; i++)
+        {
+            _ = benchIr.OperatorFusion_TransformerBlock();
+        }
+        sw.Stop();
+        double fusionUs = sw.Elapsed.TotalMicroseconds / irIters;
+        Console.WriteLine($"  [OperatorFusion Transformer]  : {fusionUs:F2} μs / graph");
+
+        sw.Restart();
+        for (int i = 0; i < irIters; i++)
+        {
+            _ = benchIr.StaticMemoryPlanner_PlanFused();
+        }
+        sw.Stop();
+        double planUs = sw.Elapsed.TotalMicroseconds / irIters;
+        Console.WriteLine($"  [StaticMemoryPlanner]         : {planUs:F2} μs / graph");
+
+        sw.Restart();
+        for (int i = 0; i < irIters; i++)
+        {
+            _ = benchIr.MslEmitter_FusedGemmEpilogue();
+        }
+        sw.Stop();
+        double mslGemmUs = sw.Elapsed.TotalMicroseconds / irIters;
+        Console.WriteLine($"  [MslEmitter simdgroup_matrix] : {mslGemmUs:F2} μs / shader");
+
+        const int compileIters = 1_000;
+        sw.Restart();
+        for (int i = 0; i < compileIters; i++)
+        {
+            _ = benchIr.GraphCompiler_FullEndToEnd_PtxSpirvMsl();
+        }
+        sw.Stop();
+        double compileUs = sw.Elapsed.TotalMicroseconds / compileIters;
+        Console.WriteLine($"  [GraphCompiler End-to-End]    : {compileUs:F2} μs / full compile (PTX + SPIR-V + MSL)");
         Console.WriteLine("===============================================================================");
     }
 }

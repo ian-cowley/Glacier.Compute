@@ -3,12 +3,13 @@
 ## Contents
 
 1. [Installation & Requirements](#1-installation--requirements)
-2. [Shader Bytecode Assembler (`Glacier.Compute.Assembler`)](#2-shader-bytecode-assembler-glaciercomputeassembler)
-3. [Shader Pipeline & Caching (`Glacier.Compute.Pipeline`)](#3-shader-pipeline--caching-glaciercomputepipeline)
-4. [Multi-Tier Memory Sub-Allocators (`Glacier.Compute.Memory`)](#4-multi-tier-memory-sub-allocators-glaciercomputememory)
-5. [Distributed Ring AllReduce (`Glacier.Compute.Distrib`)](#5-distributed-ring-allreduce-glaciercomputedistrib)
-6. [Direct CUDA Driver Interop (`CudaDriver`)](#6-direct-cuda-driver-interop-cudadriver)
-7. [Building & Testing](#7-building--testing)
+2. [SSA Graph IR & Autodiff (`Glacier.Compute.Ir`)](#2-ssa-graph-ir--autodiff-glaciercomputeir)
+3. [Compiler Passes & Static Memory Planner (`Glacier.Compute.Compiler`)](#3-compiler-passes--static-memory-planner-glaciercomputecompiler)
+4. [Shader Bytecode Assemblers (`Glacier.Compute.Assembler`)](#4-shader-bytecode-assemblers-glaciercomputeassembler)
+5. [Shader Pipeline & Caching (`Glacier.Compute.Pipeline`)](#5-shader-pipeline--caching-glaciercomputepipeline)
+6. [Multi-Tier Memory Sub-Allocators (`Glacier.Compute.Memory`)](#6-multi-tier-memory-sub-allocators-glaciercomputememory)
+7. [Distributed Ring AllReduce (`Glacier.Compute.Distrib`)](#7-distributed-ring-allreduce-glaciercomputedistrib)
+8. [Building & Testing](#8-building--testing)
 
 ---
 
@@ -19,21 +20,93 @@ dotnet add package Glacier.Compute
 ```
 
 - **Target framework:** `.NET 10` (`net10.0`) with `<IsAotCompatible>true</IsAotCompatible>`.
-- **External dependencies:** Zero NuGet runtime dependencies. `CudaDriver` resolves `nvcuda.dll` (Windows) or `libcuda.so.1` (Linux) dynamically when present.
+- **Dependencies:** Zero external NuGet packages. `CudaDriver` loads `nvcuda.dll` or `libcuda.so.1` dynamically when available.
 
 ---
 
-## 2. Shader Bytecode Assembler (`Glacier.Compute.Assembler`)
+## 2. SSA Graph IR & Autodiff (`Glacier.Compute.Ir`)
 
-### IR Opcodes (`ComputeOpcode` & `Instruction`)
+### Build an SSA Compute Graph (`IrGraphBuilder`)
 
-Each instruction is an immutable value struct:
+1. Create an `IrGraphBuilder` with a descriptive graph name.
+2. Declare external tensor inputs and constants.
+3. Chain typed operations (`MatMul`, `Add`, `LayerNorm`, `Gelu`, `Silu`, `Softmax`, `Sum`, `Mean`).
+4. Call `Build(outputValues)` to validate SSA invariants and topological order.
 
 ```csharp
-public readonly record struct Instruction(int Opcode, int OperandA, int OperandB, int Destination);
+using Glacier.Compute.Ir;
+
+var builder = new IrGraphBuilder("mlp_forward");
+IrValue x = builder.Input("x", IrShape.Matrix(2, 4));
+IrValue w = builder.Input("w", IrShape.Matrix(4, 3));
+IrValue bias = builder.Input("bias", IrShape.Vector(3));
+
+IrValue logits = builder.Gelu(builder.Add(builder.MatMul(x, w), bias));
+IrValue loss = builder.Sum(builder.Sum(builder.Mul(logits, logits), axis: 1), axis: 0);
+IrGraph forwardGraph = builder.Build(loss);
 ```
 
-Instructions operate over 64 virtual 32-bit float registers (`f0..f63`) and 64 virtual 32-bit unsigned integer index registers (`r0..r63`):
+### Differentiate Forward Graphs (`IrAutodiff`)
+
+Use `IrAutodiff.Differentiate` to build a self-contained reverse-mode SSA graph. Execute either the forward or backward graph on CPU with `IrReferenceEvaluator`:
+
+```csharp
+using System.Collections.Generic;
+using Glacier.Compute.Ir;
+
+IrAutodiffResult autodiff = IrAutodiff.Differentiate(
+    forwardGraph,
+    targetOutput: loss,
+    wrtInputs: new[] { x, w, bias });
+
+var inputs = new Dictionary<string, float[]>
+{
+    ["x"] = new float[8],
+    ["w"] = new float[12],
+    ["bias"] = new float[3]
+};
+
+IrEvaluationResult grads = IrReferenceEvaluator.Evaluate(autodiff.BackwardGraph, inputs);
+float[] gradW = grads.GetOutput("grad_w");
+```
+
+---
+
+## 3. Compiler Passes & Static Memory Planner (`Glacier.Compute.Compiler`)
+
+### Run Optimization Passes
+
+Use `GraphCompiler.Compile` to run the full optimization pipeline, or invoke passes individually:
+
+| Pass | Transformation | Output / Effect |
+| :--- | :--- | :--- |
+| `ConstantFoldingPass` | Evaluates constant subgraphs and removes identities (`x + 0`, `x * 1`, `Neg(Neg(x))`) | Replaces constant trees with `IrOpCode.Constant` |
+| `DeadCodeEliminationPass` | Removes unreachable nodes from `graph.Outputs` | Shrinks node count before fusion and planning |
+| `OperatorFusionPass` | Fuses `MatMul + Bias + Act`, `LayerNorm + ResidualAdd`, and elementwise DAGs | Emits `FusedGemmEpilogue`, `FusedResidualLayerNorm`, `FusedElementwiseChain` |
+| `StaticMemoryPlanner` | Packs `[FirstDefStep, LastUseStep]` intervals into 256-byte aligned offsets | Zero aliasing across live tensors + peak memory savings |
+
+```csharp
+using System.Collections.Generic;
+using Glacier.Compute.Compiler;
+using Glacier.Compute.Memory;
+
+CompiledGraphPlan plan = GraphCompiler.Compile(forwardGraph);
+
+// Verify fused vs unfused numerical equivalence
+bool ok = plan.VerifyEquivalence(inputs, tolerance: 1e-4f, out float maxError);
+
+// Bind the static arena into a DeviceMemoryPool
+using var pool = new DeviceMemoryPool(buddyArenaBytes: 8 * 1024 * 1024);
+using ArenaLease arena = plan.MemoryPlan.BindArena(pool);
+```
+
+---
+
+## 4. Shader Bytecode Assemblers (`Glacier.Compute.Assembler`)
+
+### Low-Level `Instruction` Opcodes (`ComputeOpcode`)
+
+Each `Instruction` packs `(Opcode, OperandA, OperandB, Destination)` over 64 `float` registers (`f0..f63`) and 64 `uint` index registers (`r0..r63`):
 
 | Category | `ComputeOpcode` Members |
 | :--- | :--- |
@@ -41,25 +114,21 @@ Instructions operate over 64 virtual 32-bit float registers (`f0..f63`) and 64 v
 | **Arithmetic** | `Add`, `Sub`, `Mul`, `Div`, `Fma`, `Neg`, `Abs`, `Min`, `Max` |
 | **Transcendental** | `Sqrt`, `Rsqrt`, `Exp`, `Log`, `Tanh` |
 | **Memory & Atomics** | `LoadGlobal`, `StoreGlobal`, `LoadShared`, `StoreShared`, `LoadConstant`, `AtomicAdd` |
-| **Warp Collective** | `ShflSyncBfly` (`shfl.sync.bfly` / `OpGroupNonUniformShuffleXor`) |
+| **Warp Collective** | `ShflSyncBfly` |
 
 ### Emitting NVIDIA PTX 8.0 (`PtxEmitter` & `PtxKernelBuilder`)
-
-Emit PTX 8.0 assembly directly from an `Instruction` span or compose custom PTX kernels fluent-style:
 
 ```csharp
 using Glacier.Compute.Assembler.Ptx;
 
-string ptx = PtxEmitter.Emit(instructions, kernelName: "vec_add", targetArch: "sm_89");
+string ptx = PtxEmitter.Emit(instructions, kernelName: "vec_add", targetArch: "sm_90");
 
 string customPtx = new PtxKernelBuilder("axpy_kernel")
     .SetTargetArch("sm_89")
     .AddParameter(".u64", "param_x")
     .AddParameter(".u64", "param_y")
-    .AddParameter(".f32", "param_alpha")
     .SetRegisterCounts(b32: 16, b64: 8, f32: 16)
     .SetSharedMemoryBytes(4096)
-    .Emit("mov.u32 %r0, %tid.x;")
     .EmitFma("%f2", "%f0", "%f1", "%f2")
     .EmitBarrier()
     .Build();
@@ -72,12 +141,7 @@ using Glacier.Compute;
 using Glacier.Compute.Assembler.SpirV;
 
 var emitter = new SpirvBinaryEmitter();
-ReadOnlyMemory<byte> spirv = emitter.EmitModule(
-    ShaderStage.Compute,
-    instructions,
-    localSizeX: 64,
-    localSizeY: 1,
-    localSizeZ: 1);
+ReadOnlyMemory<byte> spirv = emitter.EmitModule(ShaderStage.Compute, instructions, localSizeX: 64);
 
 if (!SpirvValidator.Validate(spirv.Span, out string? error))
 {
@@ -85,12 +149,30 @@ if (!SpirvValidator.Validate(spirv.Span, out string? error))
 }
 ```
 
-- `EmitWords(stage, instructions, destinationWords, localSizeX: 64)` writes SPIR-V words directly into a caller-supplied `Span<uint>` with zero heap allocation for the output buffer.
-- `SpirvBinaryEmitter` throws `NotSupportedException` if compute-only built-ins (`GlobalId`, `LocalId`, `LoadShared`, `StoreShared`, `BarrierSync`, `ShflSyncBfly`, `AtomicAdd`) are requested for `ShaderStage.Vertex` or `ShaderStage.Pixel`, or if an unrecognized opcode is supplied.
+### Emitting Apple Metal 3.1 MSL (`MslEmitter`)
 
-### Packaging Precompiled DXBC Containers (`DxbcContainerBuilder` & `DxbcContainerReader`)
+Use `MslEmitter` to generate Metal 3.1 compute shaders from instruction spans or fused IR operators:
 
-Because retail Direct3D 12 drivers reject unsigned SM 6.0+ DXIL blobs unless compiled by `dxc` and signed by `dxil.dll`, direct IR-to-DXIL emission (`DxilChunkEmitter.CreateDxilChunk` / `ShaderBytecodeBuilder.BuildDxil`) throws `NotSupportedException`. Package precompiled LLVM 3.7 bitcode payloads produced by `dxc` instead:
+```csharp
+using Glacier.Compute.Assembler.Metal;
+using Glacier.Compute.Ir;
+
+string mslFromInsts = MslEmitter.Emit(instructions, kernelName: "vec_add");
+string gemmMsl = MslEmitter.EmitFusedGemmEpilogue(
+    kernelName: "mlp_gemm_gelu",
+    epilogue: FusedEpilogueKind.Gelu,
+    hasBias: true,
+    dataType: IrDataType.Float32);
+
+string normMsl = MslEmitter.EmitFusedResidualLayerNorm(
+    kernelName: "post_norm_add",
+    mode: ResidualLayerNormMode.PostNormAdd,
+    epsilon: 1e-5f);
+```
+
+### Packaging Precompiled DXBC Containers (`DxbcContainerBuilder`)
+
+Direct IR-to-DXIL emission throws `NotSupportedException` because retail D3D12 drivers require external DXC signing. Package precompiled LLVM 3.7 bitcode payloads with `PackagePrecompiledShader`:
 
 ```csharp
 using Glacier.Compute;
@@ -102,51 +184,33 @@ ReadOnlyMemory<byte> dxbc = DxbcContainerBuilder.PackagePrecompiledShader(
     threadsX: 64,
     threadsY: 1,
     threadsZ: 1);
-
-DxbcContainerReader parsed = DxbcContainerReader.Parse(dxbc.Span);
-DxbcChunk? dxilChunk = parsed.FindChunk(DxbcChunk.FourCcDxil);
 ```
 
 ---
 
-## 3. Shader Pipeline & Caching (`Glacier.Compute.Pipeline`)
+## 5. Shader Pipeline & Caching (`Glacier.Compute.Pipeline`)
 
-`ShaderPipeline` compiles and caches `ComputeKernel` instances in a thread-safe bounded LRU cache (`DefaultMaxCachedKernels = 1024`):
+`ShaderPipeline` compiles and caches `ComputeKernel` objects in a bounded LRU cache (`DefaultMaxCachedKernels = 1024`):
 
 ```csharp
 using Glacier.Compute;
 using Glacier.Compute.Pipeline;
 
 var pipeline = new ShaderPipeline(builder: null, maxCachedKernels: 512);
-
-// includeDxil defaults to false (PTX 8.0 + SPIR-V 1.6)
-ComputeKernel kernel = pipeline.Compile(
-    "vector_add",
-    ShaderStage.Compute,
-    instructions,
-    includePtx: true,
-    includeSpirv: true,
-    includeDxil: false);
+ComputeKernel kernel = pipeline.Compile("vector_add", ShaderStage.Compute, instructions);
 ```
-
-Cache lookups key on `(ShaderStage, backendFlags, instructionSequence)` using alternate span lookup (`KernelLookupKey`), avoiding array allocations on cache hits.
 
 ---
 
-## 4. Multi-Tier Memory Sub-Allocators (`Glacier.Compute.Memory`)
+## 6. Multi-Tier Memory Sub-Allocators (`Glacier.Compute.Memory`)
 
-Every allocator supports two modes:
-- **Standalone host mode:** Allocates unmanaged host memory arenas with no CPU-side page faulting on unused slabs.
-- **External device/pinned arena mode:** Pass `(IntPtr baseAddress, ulong byteLength, Action<IntPtr>? releaseAction = null)` so the allocator manages offsets solely in host metadata without dereferencing device pointers on the CPU.
-
-### Unified Pool (`DeviceMemoryPool` / `IVramAllocator`)
+Every allocator supports standalone host memory and external GPU VRAM arenas via `(IntPtr baseAddress, ulong byteLength, Action<IntPtr>? releaseAction)`:
 
 ```csharp
 using Glacier.Compute;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Memory;
 
-// External CUDA VRAM arena
 if (CudaDriver.IsAvailable)
 {
     CudaDriver.cuMemAlloc(out IntPtr vramPtr, 128UL * 1024 * 1024);
@@ -154,7 +218,7 @@ if (CudaDriver.IsAvailable)
 
     DevicePointer small = gpuPool.Allocate(4096, MemoryCategory.SlabSmall);
     DevicePointer medium = gpuPool.Allocate(1024 * 1024, MemoryCategory.BuddyMedium);
-    DevicePointer large = gpuPool.Allocate(16 * 1024 * 1024, MemoryCategory.LargeReservoir);
+    DevicePointer large = gpuPool.Allocate(16 * 1024 * 1024, MemoryCategory.LargeVirtual);
 
     using (ScratchWorkspace ws = gpuPool.RentScratchWorkspace(65536))
     {
@@ -167,33 +231,21 @@ if (CudaDriver.IsAvailable)
 }
 ```
 
-When you call `pool.Allocate(ulong byteCount)` without a `MemoryCategory`, `DeviceMemoryPool` routes sizes automatically:
-- `<= 64 KB` -> `SlabTier` (`SlabAllocator`)
-- `<= 32 MB` -> `BuddyTier` (`BuddyAllocator`)
-- `> 32 MB` -> `VirtualTier` (`VirtualMemoryReservoir`)
-
-External arena construction requires at least `DeviceMemoryPool.MinimumExternalArenaBytes` (`1 MB`). Inspect counters via `SlabAllocationsCount`, `BuddyAllocationsCount`, and `VirtualAllocationsCount`.
-
-### Individual Tier Allocators
-
-| Allocator | Range / Behavior | Key Methods & Properties |
+| Allocator | Size Range & Behavior | Key Members |
 | :--- | :--- | :--- |
-| **`SlabAllocator`** | 9 bins (`256 B` to `64 KB` in `SlabAllocator.BinSizes`); O(1) `log2` bin lookup + wait-free `Interlocked.And` free | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `TotalCommittedBytes`, `ActiveAllocatedBytes` |
-| **`BuddyAllocator`** | `128 KB` (`MinBlockSize`) to `32 MB` (`MaxBlockSize`, `9` orders); dense hierarchical bitsets up to 32 GB (`262,144` leaf blocks) + `Lock` coalescing | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `GetOrderForSize`, `GetBlockSize`, `AllocatedBytes` |
-| **`VirtualMemoryReservoir`** | Zero-RSS virtual reserve (`VirtualAlloc`/`mmap`) | `Allocate(bytes)`, `Free(ptr)`, `Contains(addr)`, `TotalReservedBytes`, `TotalCommittedBytes` |
-| **`RingScratchWorkspace`** | Circular scratch bump (`64 B` aligned) with fast non-blocking path & O(1) FIFO tail lease release | `Allocate`, `TryAllocate` (with optional `TimeSpan timeout`), `Free`, `Contains`, `CurrentOffset` |
+| **`SlabAllocator`** | 9 bins (`256 B` to `64 KB`); O(1) `log2` bin lookup + wait-free free | `Allocate`, `Free`, `Contains`, `ActiveAllocatedBytes` |
+| **`BuddyAllocator`** | `128 KB` to `32 MB` (`9` orders); hierarchical bitsets + `Lock` coalescing | `Allocate`, `Free`, `Contains`, `AllocatedBytes` |
+| **`VirtualMemoryReservoir`** | Zero-RSS reserve (`VirtualAlloc` / `mmap`) with on-demand commit | `Allocate`, `Free`, `Contains`, `TotalCommittedBytes` |
+| **`RingScratchWorkspace`** | Circular 64 B aligned scratch ring with O(1) FIFO tail release | `Allocate`, `TryAllocate`, `Free`, `CurrentOffset` |
 
 ---
 
-## 5. Distributed Ring AllReduce (`Glacier.Compute.Distrib`)
-
-`DistributedContext` runs two-phase ring AllReduce (`ReductionOp`: `Sum`, `Average`, `Min`, `Max`) using `SimdAccumulator` (`Vector512` -> `Vector256` -> `Vector128`) and `ArrayPool<float>.Shared`-backed `PooledSlice` channels in `InMemoryRingTransport`:
+## 7. Distributed Ring AllReduce (`Glacier.Compute.Distrib`)
 
 ```csharp
 using Glacier.Compute;
 using Glacier.Compute.Distrib;
 
-// In-memory 4-rank ring
 IDistributedContext[] cluster = DistributedAllReduce.CreateLocalCluster(worldSize: 4);
 try
 {
@@ -213,19 +265,9 @@ finally
 }
 ```
 
-For multi-process or multi-host TCP clusters, wrap connected `Socket` pairs with `DistributedAllReduce.CreateSocketContext(rank, worldSize, successorSocket, predecessorSocket)` or construct `RingSocketTransport` directly (enforcing `DefaultMaxFrameBytes = 64 MB` per message frame).
-
 ---
 
-## 6. Direct CUDA Driver Interop (`CudaDriver`)
-
-`Glacier.Compute.Assembler.Ptx.CudaDriver` exposes source-generated Native AOT wrappers around `Glacier.Compute.Drivers.CuDriver`:
-
-- Check availability via `CudaDriver.IsAvailable` before calling `cuInit`, `cuDeviceGet`, `cuCtxCreate`, `cuModuleLoadDataEx`, `cuModuleGetFunction`, `cuLaunchKernel`, `cuMemAlloc`, `cuMemFree`, `cuMemcpyHtoD`, `cuMemcpyDtoH`, `cuCtxSynchronize`, or `cuCtxDestroy`.
-
----
-
-## 7. Building & Testing
+## 8. Building & Testing
 
 ```bash
 dotnet build Glacier.Compute.slnx -c Release
