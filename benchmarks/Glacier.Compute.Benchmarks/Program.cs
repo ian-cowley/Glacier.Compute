@@ -13,6 +13,7 @@ using BenchmarkDotNet.Running;
 using Glacier.Compute;
 using Glacier.Compute.Assembler;
 using Glacier.Compute.Assembler.Dxbc;
+using Glacier.Compute.Assembler.Hip;
 using Glacier.Compute.Assembler.Metal;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Assembler.SpirV;
@@ -74,6 +75,7 @@ public static class Program
         for (int i = 0; i < 1000; i++)
         {
             _ = PtxEmitter.Emit(instructions);
+            _ = HipEmitter.Emit(instructions);
             _ = spirvEmitter.EmitModule(ShaderStage.Compute, instructions);
             _ = DxbcContainerBuilder.PackagePrecompiledShader(ShaderStage.Compute, precompiledBitcode);
             _ = pipeline.Compile("w", ShaderStage.Compute, instructions);
@@ -88,6 +90,15 @@ public static class Program
         sw.Stop();
         double ptxNs = sw.Elapsed.TotalNanoseconds / iterations;
         Console.WriteLine($"  [PTX 8.0 JIT Generator]       : {ptxNs:F2} ns / kernel ({1_000_000.0 / ptxNs:F2}K ops/sec)");
+
+        sw.Restart();
+        for (int i = 0; i < iterations; i++)
+        {
+            _ = HipEmitter.Emit(instructions);
+        }
+        sw.Stop();
+        double hipNs = sw.Elapsed.TotalNanoseconds / iterations;
+        Console.WriteLine($"  [HIP Wave32/64 C++ Emitter]   : {hipNs:F2} ns / kernel ({1_000_000.0 / hipNs:F2}K ops/sec)");
 
         sw.Restart();
         for (int i = 0; i < iterations; i++)
@@ -248,6 +259,7 @@ public static class Program
             _ = benchIr.OperatorFusion_TransformerBlock();
             _ = benchIr.StaticMemoryPlanner_PlanFused();
             _ = benchIr.MslEmitter_FusedGemmEpilogue();
+            _ = benchIr.HipEmitter_FusedGemmEpilogue();
             _ = benchIr.GraphCompiler_FullEndToEnd_PtxSpirvMsl();
         }
 
@@ -279,6 +291,15 @@ public static class Program
         double mslGemmUs = sw.Elapsed.TotalMicroseconds / irIters;
         Console.WriteLine($"  [MslEmitter simdgroup_matrix] : {mslGemmUs:F2} μs / shader");
 
+        sw.Restart();
+        for (int i = 0; i < irIters; i++)
+        {
+            _ = benchIr.HipEmitter_FusedGemmEpilogue();
+        }
+        sw.Stop();
+        double hipGemmUs = sw.Elapsed.TotalMicroseconds / irIters;
+        Console.WriteLine($"  [HipEmitter Wave32/64 GEMM]   : {hipGemmUs:F2} μs / shader");
+
         const int compileIters = 1_000;
         sw.Restart();
         for (int i = 0; i < compileIters; i++)
@@ -287,7 +308,7 @@ public static class Program
         }
         sw.Stop();
         double compileUs = sw.Elapsed.TotalMicroseconds / compileIters;
-        Console.WriteLine($"  [GraphCompiler End-to-End]    : {compileUs:F2} μs / full compile (PTX + SPIR-V + MSL)");
+        Console.WriteLine($"  [GraphCompiler End-to-End]    : {compileUs:F2} μs / full compile (PTX + SPIR-V + MSL + HIP)");
         Console.WriteLine("===============================================================================");
     }
 }

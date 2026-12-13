@@ -8,6 +8,7 @@ namespace Glacier.Compute.Compiler;
 using System;
 using System.Collections.Generic;
 using Glacier.Compute.Assembler;
+using Glacier.Compute.Assembler.Hip;
 using Glacier.Compute.Assembler.Metal;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Assembler.SpirV;
@@ -17,7 +18,8 @@ using Glacier.Compute.Pipeline;
 /// <summary>
 /// Lowers SSA <see cref="IrNode"/> operations (including fused super-ops) into low-level
 /// <see cref="ComputeOpcode"/> <see cref="Instruction"/> streams for <see cref="PtxEmitter"/> and
-/// <see cref="SpirvBinaryEmitter"/>, as well as Metal 3.1 MSL via <see cref="MslEmitter"/>.
+/// <see cref="SpirvBinaryEmitter"/>, as well as Metal 3.1 MSL via <see cref="MslEmitter"/> and
+/// Wave32/Wave64-portable AMD HIP C++ via <see cref="HipEmitter"/>.
 /// </summary>
 public static class IrBackendLowering
 {
@@ -35,7 +37,7 @@ public static class IrBackendLowering
 
     /// <summary>
     /// Lowers a single <see cref="IrNode"/> to a multi-backend <see cref="ComputeKernel"/>
-    /// targeting PTX 8.0, SPIR-V 1.6, and Metal 3.1 MSL.
+    /// targeting PTX 8.0, SPIR-V 1.6, Metal 3.1 MSL, and AMD HIP C++.
     /// </summary>
     public static ComputeKernel LowerKernel(
         IrNode node,
@@ -43,7 +45,9 @@ public static class IrBackendLowering
         string ptxTargetArch = PtxEmitter.DefaultTargetArch,
         bool includePtx = true,
         bool includeSpirv = true,
-        bool includeMsl = true)
+        bool includeMsl = true,
+        bool includeHip = true,
+        string hipTargetArch = HipEmitter.DefaultTargetArch)
     {
         ArgumentNullException.ThrowIfNull(node);
 
@@ -59,7 +63,8 @@ public static class IrBackendLowering
         }
 
         string? msl = includeMsl ? MslEmitter.EmitNodeKernel(node, name) : null;
-        return new ComputeKernel(name, ShaderStage.Compute, ptx, spirv, dxilContainer: null, mslSource: msl);
+        string? hip = includeHip ? HipEmitter.EmitNodeKernel(node, name, hipTargetArch) : null;
+        return new ComputeKernel(name, ShaderStage.Compute, ptx, spirv, dxilContainer: null, mslSource: msl, hipSource: hip);
     }
 
     /// <summary>

@@ -79,4 +79,20 @@ public static class IrDataTypeExtensions
         IrDataType.Bool => "bool",
         _ => throw new ArgumentOutOfRangeException(nameof(dataType), dataType, "Unsupported IR data type.")
     };
+
+    /// <summary>
+    /// Returns the AMD HIP C++ scalar type identifier.
+    /// </summary>
+    public static string ToHipTypeName(this IrDataType dataType) => dataType switch
+    {
+        IrDataType.Float32 => "float",
+        IrDataType.Float16 => "__half",
+        IrDataType.BFloat16 => "__hip_bfloat16",
+        IrDataType.Float64 => "double",
+        IrDataType.Int32 => "int",
+        IrDataType.Int64 => "long long",
+        IrDataType.UInt32 => "unsigned int",
+        IrDataType.Bool => "bool",
+        _ => throw new ArgumentOutOfRangeException(nameof(dataType), dataType, "Unsupported IR data type.")
+    };
 }

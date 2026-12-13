@@ -7,6 +7,7 @@ namespace Glacier.Compute.Compiler;
 
 using System;
 using System.Collections.Generic;
+using Glacier.Compute.Assembler.Hip;
 using Glacier.Compute.Assembler.Metal;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Ir;
@@ -35,8 +36,14 @@ public sealed class GraphCompileOptions
     /// <summary>Gets or sets whether Apple Metal 3.1 MSL shaders are emitted.</summary>
     public bool EmitMsl { get; set; } = true;
 
+    /// <summary>Gets or sets whether AMD HIP C++ shaders are emitted.</summary>
+    public bool EmitHip { get; set; } = true;
+
     /// <summary>Gets or sets the target CUDA SM architecture for PTX emission.</summary>
     public string PtxTargetArch { get; set; } = PtxEmitter.DefaultTargetArch;
+
+    /// <summary>Gets or sets the target AMD GPU architecture for HIP C++ emission.</summary>
+    public string HipTargetArch { get; set; } = HipEmitter.DefaultTargetArch;
 
     /// <summary>Gets or sets the arena alignment in bytes for <see cref="StaticMemoryPlanner"/>.</summary>
     public ulong ArenaAlignmentBytes { get; set; } = StaticMemoryPlanner.DefaultAlignmentBytes;
@@ -92,7 +99,7 @@ public sealed class CompiledGraphStep
     /// <summary>Gets the optimized/fused IR node executed by this step.</summary>
     public IrNode Node { get; }
 
-    /// <summary>Gets the multi-backend <see cref="ComputeKernel"/> (PTX 8.0, SPIR-V 1.6, MSL 3.1).</summary>
+    /// <summary>Gets the multi-backend <see cref="ComputeKernel"/> (PTX 8.0, SPIR-V 1.6, MSL 3.1, AMD HIP C++).</summary>
     public ComputeKernel Kernel { get; }
 
     /// <summary>Gets the lowered <see cref="Instruction"/> stream.</summary>
@@ -107,7 +114,7 @@ public sealed class CompiledGraphStep
 
 /// <summary>
 /// Full compiled execution plan combining the optimized/fused SSA graph, non-aliasing static arena plan,
-/// lowered PTX 8.0 / SPIR-V 1.6 / Metal 3.1 kernels, and reference equivalence verification.
+/// lowered PTX 8.0 / SPIR-V 1.6 / Metal 3.1 / AMD HIP C++ kernels, and reference equivalence verification.
 /// </summary>
 public sealed class CompiledGraphPlan
 {
@@ -117,6 +124,7 @@ public sealed class CompiledGraphPlan
         StaticMemoryPlan memoryPlan,
         IReadOnlyList<CompiledGraphStep> steps,
         string combinedMslLibrary,
+        string combinedHipLibrary,
         GraphCompileTelemetry telemetry)
     {
         OriginalGraph = originalGraph;
@@ -124,6 +132,7 @@ public sealed class CompiledGraphPlan
         MemoryPlan = memoryPlan;
         Steps = steps;
         CombinedMslLibrary = combinedMslLibrary;
+        CombinedHipLibrary = combinedHipLibrary;
         Telemetry = telemetry;
     }
 
@@ -141,6 +150,9 @@ public sealed class CompiledGraphPlan
 
     /// <summary>Gets the complete Metal 3.1 shader library source for all kernels in the compiled graph.</summary>
     public string CombinedMslLibrary { get; }
+
+    /// <summary>Gets the complete AMD HIP C++ shader library source for all kernels in the compiled graph.</summary>
+    public string CombinedHipLibrary { get; }
 
     /// <summary>Gets compilation optimization and memory telemetry.</summary>
     public GraphCompileTelemetry Telemetry { get; }
@@ -197,7 +209,7 @@ public sealed class CompiledGraphPlan
 
 /// <summary>
 /// End-to-end SSA IR compiler driver orchestrating optimization passes, operator fusion,
-/// static memory planning, and multi-backend lowering (PTX 8.0, SPIR-V 1.6, Metal 3.1 MSL).
+/// static memory planning, and multi-backend lowering (PTX 8.0, SPIR-V 1.6, Metal 3.1 MSL, AMD HIP C++).
 /// </summary>
 public static class GraphCompiler
 {
@@ -268,7 +280,9 @@ public static class GraphCompiler
                 ptxTargetArch: options.PtxTargetArch,
                 includePtx: options.EmitPtx,
                 includeSpirv: options.EmitSpirv,
-                includeMsl: options.EmitMsl);
+                includeMsl: options.EmitMsl,
+                includeHip: options.EmitHip,
+                hipTargetArch: options.HipTargetArch);
 
             var inAllocs = new ArenaAllocation?[node.Inputs.Count];
             for (int j = 0; j < node.Inputs.Count; j++)
@@ -281,6 +295,7 @@ public static class GraphCompiler
         }
 
         string mslLib = options.EmitMsl ? MslEmitter.EmitGraphLibrary(current) : string.Empty;
+        string hipLib = options.EmitHip ? HipEmitter.EmitGraphLibrary(current, options.HipTargetArch) : string.Empty;
         var telemetry = new GraphCompileTelemetry(
             OriginalNodeCount: original.Nodes.Count,
             OptimizedNodeCount: current.Nodes.Count,
@@ -292,6 +307,6 @@ public static class GraphCompiler
             PeakArenaBytes: memoryPlan.PeakArenaBytes,
             NaiveTotalBytes: memoryPlan.NaiveTotalBytes);
 
-        return new CompiledGraphPlan(original, current, memoryPlan, steps, mslLib, telemetry);
+        return new CompiledGraphPlan(original, current, memoryPlan, steps, mslLib, hipLib, telemetry);
     }
 }

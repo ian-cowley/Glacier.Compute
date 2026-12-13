@@ -7,7 +7,7 @@
 ## 1. Design Constraints
 
 1. **Zero Package Dependencies:** `Glacier.Compute` targets `.NET 10` (`<IsAotCompatible>true</IsAotCompatible>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`) with zero third-party runtime packages.
-2. **Honest Backend Boundaries:** The compiler emits PTX 8.0 text, SPIR-V 1.6 binary modules, and Metal 3.1 MSL source in memory without external tools. Direct IR-to-DXIL emission throws `NotSupportedException` because retail Direct3D 12 drivers enforce cryptographic `dxil.dll` signing.
+2. **Honest Backend Boundaries:** The compiler emits PTX 8.0 text, SPIR-V 1.6 binary modules, Metal 3.1 MSL source, and AMD HIP C++ source in memory without external tools. Direct IR-to-DXIL emission throws `NotSupportedException` because retail Direct3D 12 drivers enforce cryptographic `dxil.dll` signing.
 3. **Host Metadata Only on External Arenas:** All four allocators store bitmasks, order lists, and ring cursors in host memory without dereferencing device addresses. Callers can therefore manage CUDA VRAM pointers, Vulkan device allocations, or unmanaged host heaps through the same API.
 
 ---
@@ -34,6 +34,7 @@ flowchart TD
     Lower --> PTX["PtxEmitter\n(PTX 8.0)"]
     Lower --> SPIRV["SpirvBinaryEmitter\n(SPIR-V 1.6)"]
     Lower --> MSL["MslEmitter\n(Metal 3.1 simdgroup_matrix)"]
+    Lower --> HIP["HipEmitter\n(AMD HIP Wave32 / Wave64)"]
 
     style Builder fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
     style Autodiff fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
@@ -47,6 +48,7 @@ flowchart TD
     style PTX fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
     style SPIRV fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
     style MSL fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
+    style HIP fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
 ```
 
 ### 2.2 SSA Representation & Reverse-Mode Autodiff
@@ -104,7 +106,16 @@ The planner sorts intervals by byte footprint descending and packs each tensor i
 - **`MslEmitter.EmitFusedGemmEpilogue`:** Generates 32x32 tiled GEMM kernels over 4 simdgroups (128 threads) using `<metal_simdgroup_matrix>` (`simdgroup_matrix<float, 8, 8>`, `make_filled_simdgroup_matrix`, `simdgroup_load`, `simdgroup_multiply_accumulate`, `simdgroup_store`) with inline bias and `ReLU`/`GELU`/`SiLU` epilogues.
 - **`MslEmitter.EmitFusedResidualLayerNorm`:** Generates row-parallel LayerNorm kernels using `<metal_simdgroup>` `simd_sum` reductions, cross-simdgroup `threadgroup` staging, and `rsqrt` normalization for both `PostNormAdd` and `PreNormAdd`.
 
-### 3.5 DXBC Packager (`DxbcContainerBuilder`, `DxbcContainerReader`)
+### 3.5 Wave32/Wave64 AMD HIP C++ (`HipEmitter`)
+
+`HipEmitter` emits portable AMD HIP C++ kernels with unmangled `extern "C" __global__` entry points:
+
+- **Wavefront Parameterization:** The header resolves `GLACIER_HIP_WAVEFRONT_SIZE` via `__AMDGCN_WAVEFRONT_SIZE` and target ISA guards (`__GFX10__`, `__GFX11__`, `__GFX12__` vs `__GFX9__`), and uses runtime `warpSize` (`GLACIER_HIP_WARP_SIZE`) in `glacier_wave_reduce_sum` and `__shfl_xor`.
+- **`HipEmitter.Emit`:** Translates low-level `Instruction` streams to HIP kernels with `__shared__` memory (`1024` floats), `__syncthreads()`, `warpSize`-parameterized `__shfl_xor`, and `atomicAdd`.
+- **`HipEmitter.EmitFusedGemmEpilogue`:** Generates shared-memory `32x32` tiled GEMM kernels over `256` threads (`16x16`) with FP32 register accumulators, inline bias, `ReLU`/`GELU`/`SiLU` epilogues, and `float`/`__half`/`__hip_bfloat16` support.
+- **`HipEmitter.EmitFusedResidualLayerNorm`:** Generates row-parallel normalization kernels using `glacier_wave_reduce_sum`, cross-wave `__shared__` staging (`GLACIER_HIP_MAX_WAVES_PER_BLOCK = 32`), and `rsqrtf` for `PostNormAdd` and `PreNormAdd`.
+
+### 3.6 DXBC Packager (`DxbcContainerBuilder`, `DxbcContainerReader`)
 
 `DxbcContainerBuilder.PackagePrecompiledShader` wraps precompiled DXC LLVM 3.7 bitcode (`0xDEC04342` / `0x0B17C0DE`) in `DXIL` and `PSV0` chunks inside a single `Span<byte>` with `MD5.HashData` integrity verification.
 

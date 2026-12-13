@@ -7,6 +7,7 @@ namespace Glacier.Compute.Benchmarks;
 
 using System;
 using BenchmarkDotNet.Attributes;
+using Glacier.Compute.Assembler.Hip;
 using Glacier.Compute.Assembler.Metal;
 using Glacier.Compute.Compiler;
 using Glacier.Compute.Ir;
@@ -101,13 +102,25 @@ public class CompilerAndIrBenchmarks
     }
 
     [Benchmark]
-    public ComputeKernel LowerFusedGemm_PtxSpirvMsl()
+    public string HipEmitter_FusedGemmEpilogue()
+    {
+        return HipEmitter.EmitFusedGemmEpilogue("hip_gemm_gelu", FusedEpilogueKind.Gelu, hasBias: true);
+    }
+
+    [Benchmark]
+    public string HipEmitter_FusedResidualLayerNorm()
+    {
+        return HipEmitter.EmitFusedResidualLayerNorm("hip_res_ln", ResidualLayerNormMode.PostNormAdd);
+    }
+
+    [Benchmark]
+    public ComputeKernel LowerFusedGemm_PtxSpirvMslHip()
     {
         return IrBackendLowering.LowerKernel(_gemmNode);
     }
 
     [Benchmark]
-    public ComputeKernel LowerFusedResLayerNorm_PtxSpirvMsl()
+    public ComputeKernel LowerFusedResLayerNorm_PtxSpirvMslHip()
     {
         return IrBackendLowering.LowerKernel(_resLnNode);
     }

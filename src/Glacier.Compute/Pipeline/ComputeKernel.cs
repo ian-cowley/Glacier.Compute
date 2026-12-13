@@ -31,6 +31,9 @@ public sealed class ComputeKernel
     /// <summary>Gets the Apple Metal Shading Language (MSL 3.1) source, if built.</summary>
     public string? MslSource { get; }
 
+    /// <summary>Gets the AMD HIP C++ source, if built.</summary>
+    public string? HipSource { get; }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ComputeKernel"/> class.
     /// </summary>
@@ -40,7 +43,7 @@ public sealed class ComputeKernel
         string? ptxAssembly,
         ReadOnlyMemory<byte>? spirvBytecode,
         ReadOnlyMemory<byte>? dxilContainer)
-        : this(name, stage, ptxAssembly, spirvBytecode, dxilContainer, mslSource: null)
+        : this(name, stage, ptxAssembly, spirvBytecode, dxilContainer, mslSource: null, hipSource: null)
     {
     }
 
@@ -54,6 +57,21 @@ public sealed class ComputeKernel
         ReadOnlyMemory<byte>? spirvBytecode,
         ReadOnlyMemory<byte>? dxilContainer,
         string? mslSource)
+        : this(name, stage, ptxAssembly, spirvBytecode, dxilContainer, mslSource, hipSource: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ComputeKernel"/> class including optional Metal 3.1 MSL and AMD HIP C++ sources.
+    /// </summary>
+    public ComputeKernel(
+        string name,
+        ShaderStage stage,
+        string? ptxAssembly,
+        ReadOnlyMemory<byte>? spirvBytecode,
+        ReadOnlyMemory<byte>? dxilContainer,
+        string? mslSource,
+        string? hipSource)
     {
         Name = name;
         Stage = stage;
@@ -61,5 +79,6 @@ public sealed class ComputeKernel
         SpirvBytecode = spirvBytecode;
         DxilContainer = dxilContainer;
         MslSource = mslSource;
+        HipSource = hipSource;
     }
 }

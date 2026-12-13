@@ -174,6 +174,36 @@ string normMsl = MslEmitter.EmitFusedResidualLayerNorm(
     epsilon: 1e-5f);
 ```
 
+### Emitting Wave32/Wave64 AMD HIP C++ (`HipEmitter`)
+
+Use `HipEmitter` to generate Wave32/Wave64-portable AMD HIP C++ kernels for RDNA (`gfx1150`, `gfx1100`, `gfx1200`) and CDNA (`gfx90a`, `gfx942`):
+
+```csharp
+using Glacier.Compute.Assembler.Hip;
+using Glacier.Compute.Ir;
+
+string hipFromInsts = HipEmitter.Emit(instructions, kernelName: "vec_add", targetArch: "gfx1150");
+string gemmHip = HipEmitter.EmitFusedGemmEpilogue(
+    kernelName: "mlp_gemm_gelu",
+    epilogue: FusedEpilogueKind.Gelu,
+    hasBias: true,
+    dataType: IrDataType.Float32,
+    targetArch: "gfx942");
+
+string normHip = HipEmitter.EmitFusedResidualLayerNorm(
+    kernelName: "post_norm_add",
+    mode: ResidualLayerNormMode.PostNormAdd,
+    epsilon: 1e-5f,
+    targetArch: "gfx1150");
+```
+
+Compile generated `.hip.cpp` files into `.hsaco` device binaries with `hipcc --genco`:
+
+```bash
+hipcc --offload-arch=gfx1150 --genco kernel.hip.cpp -o kernel_wave32.hsaco
+hipcc --offload-arch=gfx942 --genco kernel.hip.cpp -o kernel_wave64.hsaco
+```
+
 ### Packaging Precompiled DXBC Containers (`DxbcContainerBuilder`)
 
 Direct IR-to-DXIL emission throws `NotSupportedException` because retail D3D12 drivers require external DXC signing. Package precompiled LLVM 3.7 bitcode payloads with `PackagePrecompiledShader`:

@@ -11,6 +11,7 @@ using BenchmarkDotNet.Attributes;
 using Glacier.Compute;
 using Glacier.Compute.Assembler;
 using Glacier.Compute.Assembler.Dxbc;
+using Glacier.Compute.Assembler.Hip;
 using Glacier.Compute.Assembler.Ptx;
 using Glacier.Compute.Assembler.SpirV;
 using Glacier.Compute.Pipeline;
@@ -45,6 +46,12 @@ public class AssemblerBenchmarks
     public string EmitPtx80()
     {
         return PtxEmitter.Emit(_instructions);
+    }
+
+    [Benchmark]
+    public string EmitHipWavePortable()
+    {
+        return HipEmitter.Emit(_instructions);
     }
 
     [Benchmark]

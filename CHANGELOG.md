@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.3.0 (2026-12-13)
+
+- **Wave32/Wave64-Aware AMD HIP C++ Backend (`Glacier.Compute.Assembler.Hip`):**
+  - Added `HipEmitter` and `HipWavefrontWidth` (`Auto`, `Wave32`, `Wave64`) to emit portable AMD HIP C++ compute kernels from `Instruction` spans and fused SSA `IrNode` graphs (`FusedGemmEpilogue`, `FusedResidualLayerNorm`, `FusedElementwiseChain`, `MatMul`, `LayerNorm`).
+  - Parameterized wavefront width via `__AMDGCN_WAVEFRONT_SIZE` (with `__GFX10__`/`__GFX11__`/`__GFX12__` vs `__GFX9__` ISA guards) and runtime `warpSize` in `glacier_wave_reduce_sum` and `__shfl_xor`, supporting both RDNA Wave32 (`gfx1150`, `gfx1100`, `gfx1200`) and CDNA Wave64 (`gfx90a`, `gfx942`).
+  - Added `IrDataTypeExtensions.ToHipTypeName()` supporting `float`, `__half` (`<hip/hip_fp16.h>`), and `__hip_bfloat16` (`<hip/hip_bf16.h>`).
+  - Extended `ComputeKernel` (`HipSource`), `ShaderBytecodeBuilder` (`BuildHip`), `IrBackendLowering.LowerKernel` (`includeHip`, `hipTargetArch`), `GraphCompileOptions` (`EmitHip`, `HipTargetArch`), and `CompiledGraphPlan` (`CombinedHipLibrary`) additively.
+- **Hardware Compilation & Numerical Parity Verification:**
+  - Compiled all 17 emitted HIP modules cleanly with `-Wall -Wextra -Werror` via ROCm `7.2.53211` `/usr/bin/hipcc` across `gfx1150`, `gfx1100`, `gfx1200`, `gfx90a`, and `gfx942` (including `-mcode-object-version=5`).
+  - Executed lowered Transformer FFN pipelines (`4x8`, `40x96`, and `17x64` `PreNormAdd` + `ReLU` + `SiLU`) via `hipModuleLoad` / `hipModuleLaunchKernel` on an AMD Radeon 890M (`gfx1150`) and verified numerical parity against `IrReferenceEvaluator` (`L2 rel err <= 2.96e-7`, `max_abs <= 1.14e-5`).
+- **Benchmarks & Tests:**
+  - Expanded `Glacier.Compute.Tests` to `163` passing tests (`HipAndMultiBackendLoweringTests`) with zero warnings under `<IsAotCompatible>true</IsAotCompatible>` and `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`.
+  - Added HIP benchmarks to `AssemblerBenchmarks` (`EmitHipWavePortable`) and `CompilerAndIrBenchmarks` (`HipEmitter_FusedGemmEpilogue`, `HipEmitter_FusedResidualLayerNorm`).
+
 ## v1.2.0 (2026-12-12)
 
 - **SSA Graph IR & Reverse-Mode Autodiff (`Glacier.Compute.Ir`):**
