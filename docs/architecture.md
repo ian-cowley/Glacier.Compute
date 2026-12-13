@@ -17,7 +17,16 @@
 ### 2.1 System Context & Compilation Flow
 
 ```mermaid
-%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+%%{init: {'theme': 'base', 'themeVariables': {
+  'background': '#0f1014',
+  'primaryColor': '#181a20',
+  'primaryTextColor': '#e5e7eb',
+  'primaryBorderColor': '#06b6d4',
+  'lineColor': '#8b93a3',
+  'secondaryColor': '#131419',
+  'tertiaryColor': '#1e2028',
+  'fontFamily': 'Inter, Segoe UI, sans-serif'
+}}}%%
 flowchart TD
     Builder["IrGraphBuilder\n(Typed SSA Nodes & Shapes)"] --> Graph["IrGraph\n(Topological SSA DAG)"]
     Builder --> Autodiff["IrAutodiff\n(Reverse-Mode VJP Graph)"]
@@ -36,19 +45,19 @@ flowchart TD
     Lower --> MSL["MslEmitter\n(Metal 3.1 simdgroup_matrix)"]
     Lower --> HIP["HipEmitter\n(AMD HIP Wave32 / Wave64)"]
 
-    style Builder fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Autodiff fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Graph fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style DCE1 fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style CF fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Fusion fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style DCE2 fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Planner fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Lower fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
-    style PTX fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
-    style SPIRV fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
-    style MSL fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
-    style HIP fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
+    style Builder fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Autodiff fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Graph fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style DCE1 fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style CF fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Fusion fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style DCE2 fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Planner fill:#131419,stroke:#0891b2,stroke-width:2px,color:#e5e7eb
+    style Lower fill:#1e2028,stroke:#8b5cf6,stroke-width:2px,color:#e5e7eb
+    style PTX fill:#1e2028,stroke:#8b5cf6,stroke-width:2px,color:#e5e7eb
+    style SPIRV fill:#1e2028,stroke:#8b5cf6,stroke-width:2px,color:#e5e7eb
+    style MSL fill:#1e2028,stroke:#8b5cf6,stroke-width:2px,color:#e5e7eb
+    style HIP fill:#1e2028,stroke:#8b5cf6,stroke-width:2px,color:#e5e7eb
 ```
 
 ### 2.2 SSA Representation & Reverse-Mode Autodiff
@@ -124,18 +133,27 @@ The planner sorts intervals by byte footprint descending and packs each tensor i
 ## 4. Multi-Tier Memory Architecture (`Glacier.Compute.Memory`)
 
 ```mermaid
-%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+%%{init: {'theme': 'base', 'themeVariables': {
+  'background': '#0f1014',
+  'primaryColor': '#181a20',
+  'primaryTextColor': '#e5e7eb',
+  'primaryBorderColor': '#06b6d4',
+  'lineColor': '#8b93a3',
+  'secondaryColor': '#131419',
+  'tertiaryColor': '#1e2028',
+  'fontFamily': 'Inter, Segoe UI, sans-serif'
+}}}%%
 flowchart TD
     Pool["DeviceMemoryPool\n(External VRAM or Host Arena)"] --> Slab["SlabAllocator\n(256 B .. 64 KB, 9 Bins, Lock-Free CAS)"]
     Pool --> Buddy["BuddyAllocator\n(128 KB .. 32 MB, 9 Orders, XOR Coalescing)"]
     Pool --> Virtual["VirtualMemoryReservoir\n(VirtualAlloc / mmap Zero-RSS Reserve)"]
     Pool --> Ring["RingScratchWorkspace\n(64 B Aligned Circular Ring)"]
 
-    style Pool fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Slab fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Buddy fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Virtual fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Ring fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
+    style Pool fill:#131419,stroke:#0891b2,stroke-width:2px,color:#e5e7eb
+    style Slab fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Buddy fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Virtual fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
+    style Ring fill:#181a20,stroke:#06b6d4,stroke-width:2px,color:#e5e7eb
 ```
 
 When given an external arena `(baseAddress, byteLength, releaseAction)`, `DeviceMemoryPool` partitions the range into 64 KB-aligned disjoint sub-arenas (~12.5% `SlabTier`, ~12.5% `ScratchTier`, ~50% `BuddyTier`, ~25% `VirtualTier`). In standalone host mode:
