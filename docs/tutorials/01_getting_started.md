@@ -36,7 +36,7 @@ IrGraph graph = builder.Build(output);
 
 // 2. Fold constants, fuse operators, plan non-aliasing memory, and emit 4 GPU backends
 CompiledGraphPlan plan = GraphCompiler.Compile(graph);
-Console.WriteLine($"Steps: {plan.Steps.Count}, Arena bytes: {plan.MemoryPlan.TotalArenaBytes}");
+Console.WriteLine($"Steps: {plan.Steps.Count}, Arena bytes: {plan.MemoryPlan.PeakArenaBytes}");
 Console.WriteLine($"HIP kernel chars: {plan.CombinedHipLibrary.Length}, MSL chars: {plan.CombinedMslLibrary.Length}");
 
 // 3. Bind the planned arena into a multi-tier DeviceMemoryPool

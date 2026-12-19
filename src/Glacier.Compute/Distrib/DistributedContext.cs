@@ -71,11 +71,15 @@ public sealed class DistributedContext : IDistributedContext
                 var recvMem = recvScratch.AsMemory(0, recvLen);
 
                 // Transmit to successor and receive from predecessor concurrently
-                var sendTask = _transport.SendToSuccessorAsync(sendMem, ct);
-                var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, ct);
-
-                await sendTask.ConfigureAwait(false);
-                await recvTask.ConfigureAwait(false);
+                using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var sendTask = _transport.SendToSuccessorAsync(sendMem, stepCts.Token);
+                var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, stepCts.Token);
+                Exception? firstError = null;
+                try { await sendTask.ConfigureAwait(false); }
+                catch (Exception ex) { firstError = ex; stepCts.Cancel(); }
+                try { await recvTask.ConfigureAwait(false); }
+                catch (Exception ex) { firstError ??= ex; }
+                if (firstError != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
 
                 // In-place vector accumulation with SIMD
                 var localSlice = buffer.Span.Slice(recvOff, recvLen);
@@ -98,11 +102,15 @@ public sealed class DistributedContext : IDistributedContext
                 var sendMem = buffer.Slice(sendOff, sendLen);
                 var recvMem = buffer.Slice(recvOff, recvLen);
 
-                var sendTask = _transport.SendToSuccessorAsync(sendMem, ct);
-                var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, ct);
-
-                await sendTask.ConfigureAwait(false);
-                await recvTask.ConfigureAwait(false);
+                using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var sendTask = _transport.SendToSuccessorAsync(sendMem, stepCts.Token);
+                var recvTask = _transport.ReceiveFromPredecessorAsync(recvMem, stepCts.Token);
+                Exception? firstError = null;
+                try { await sendTask.ConfigureAwait(false); }
+                catch (Exception ex) { firstError = ex; stepCts.Cancel(); }
+                try { await recvTask.ConfigureAwait(false); }
+                catch (Exception ex) { firstError ??= ex; }
+                if (firstError != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
             }
 
             // If Average operation, scale the reduced sum by 1 / WorldSize

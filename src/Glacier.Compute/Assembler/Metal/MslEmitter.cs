@@ -40,6 +40,7 @@ public static class MslEmitter
         ulong usedUintRegs = 0;
         bool usesShared = false;
         bool usesShuffle = false;
+        bool usesBarrier = false;
         bool usesAtomic = false;
         bool scanTerminated = false;
 
@@ -65,6 +66,7 @@ public static class MslEmitter
             {
                 case ComputeOpcode.Nop:
                 case ComputeOpcode.BarrierSync:
+                    usesBarrier = true;
                     break;
                 case ComputeOpcode.Add:
                 case ComputeOpcode.Sub:
@@ -137,7 +139,10 @@ public static class MslEmitter
         sb.AppendLine("    uint gid [[thread_position_in_grid]],");
         sb.AppendLine("    uint lid [[thread_position_in_threadgroup]])");
         sb.AppendLine("{");
-        sb.AppendLine("    if (gid >= param_n) { return; }");
+        if (!usesBarrier && !usesShuffle)
+        {
+            sb.AppendLine("    if (gid >= param_n) { return; }");
+        }
 
         if (usesShared)
         {
@@ -278,6 +283,13 @@ public static class MslEmitter
         return sb.ToString();
     }
 
+    private static string ResolveMslElementType(IrDataType dataType) => dataType switch
+    {
+        IrDataType.Float32 => "float",
+        IrDataType.Float16 => "half",
+        _ => throw new NotSupportedException($"MSL kernel emission supports Float32 and Float16 only; got {dataType}.")
+    };
+
     /// <summary>
     /// Emits a Metal 3.1 <c>simdgroup_matrix</c> tiled GEMM + optional Bias + epilogue activation compute kernel.
     /// </summary>
@@ -290,7 +302,7 @@ public static class MslEmitter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kernelName);
 
-        string elemType = dataType == IrDataType.Float16 ? "half" : "float";
+        string elemType = ResolveMslElementType(dataType);
         string zeroLit = dataType == IrDataType.Float16 ? "0.0h" : "0.0f";
 
         var sb = new StringBuilder(4096);
@@ -432,7 +444,7 @@ public static class MslEmitter
         bool includeHeaders = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kernelName);
-        string elemType = dataType == IrDataType.Float16 ? "half" : "float";
+        string elemType = ResolveMslElementType(dataType);
         string epsLiteral = epsilon.ToString("G9", CultureInfo.InvariantCulture) + "f";
 
         var sb = new StringBuilder(3072);
@@ -720,7 +732,7 @@ public static class MslEmitter
         IrDataType dataType,
         bool includeHeaders)
     {
-        string elemType = dataType == IrDataType.Float16 ? "half" : "float";
+        string elemType = ResolveMslElementType(dataType);
         string epsLiteral = epsilon.ToString("G9", CultureInfo.InvariantCulture) + "f";
         var sb = new StringBuilder(2048);
         if (includeHeaders)
@@ -772,29 +784,7 @@ public static class MslEmitter
 
     private static string EmitGenericElementwiseFallback(string kernelName, IrNode node, bool includeHeaders)
     {
-        var sb = new StringBuilder(512);
-        if (includeHeaders)
-        {
-            AppendHeader(sb, includeSimdgroup: false, includeSimdgroupMatrix: false, includeAtomic: false);
-        }
-
-        sb.AppendLine($"// IR Op: {node.OpCode}");
-        sb.AppendLine($"kernel void {kernelName}(");
-        for (int i = 0; i < node.Inputs.Count; i++)
-        {
-            sb.AppendLine($"    device const float* input_{i} [[buffer({i})]],");
-        }
-
-        sb.AppendLine($"    device float* output [[buffer({node.Inputs.Count})]],");
-        sb.AppendLine($"    constant uint& param_n [[buffer({node.Inputs.Count + 1})]],");
-        sb.AppendLine("    uint gid [[thread_position_in_grid]])");
-        sb.AppendLine("{");
-        sb.AppendLine("    if (gid >= param_n) { return; }");
-        sb.AppendLine(node.Inputs.Count > 0
-            ? "    output[gid] = input_0[gid];"
-            : "    output[gid] = 0.0f;");
-        sb.AppendLine("}");
-        return sb.ToString();
+        throw new NotSupportedException($"MSL kernel emission is not implemented for IR op '{node.OpCode}' (kernel '{kernelName}').");
     }
 
     private static void AppendHeader(StringBuilder sb, bool includeSimdgroup, bool includeSimdgroupMatrix, bool includeAtomic)

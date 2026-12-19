@@ -33,7 +33,7 @@ public static class PtxEmitter
         "    .param .u64 param_output," + Nl +
         "    .param .u32 param_n" + Nl +
         ")" + Nl + "{" + Nl;
-    private static readonly string PtxFixedPrelude =
+    private static readonly string PtxFixedPreludeNoExit =
         "    // Load kernel parameters" + Nl +
         "    ld.param.u64 %rd0, [param_input_a];" + Nl +
         "    ld.param.u64 %rd1, [param_input_b];" + Nl +
@@ -43,7 +43,9 @@ public static class PtxEmitter
         "    mov.u32 %r1, %ctaid.x;" + Nl +
         "    mov.u32 %r2, %ntid.x;" + Nl +
         "    mov.u32 %r3, %tid.x;" + Nl +
-        "    mad.lo.u32 %r4, %r1, %r2, %r3;" + Nl + Nl +
+        "    mad.lo.u32 %r4, %r1, %r2, %r3;" + Nl + Nl;
+    private static readonly string PtxFixedPrelude =
+        PtxFixedPreludeNoExit +
         "    // Boundary guard" + Nl +
         "    setp.ge.u32 %p0, %r4, %r0;" + Nl +
         "    @%p0 bra KERNEL_EXIT;" + Nl + Nl;
@@ -103,6 +105,7 @@ public static class PtxEmitter
         bool usesShared = false;
         bool usesShuffle = false;
         bool usesGlobalMem = false;
+        bool usesBarrier = false;
         bool scanTerminated = false;
 
         for (int i = 0; i < instructions.Length; i++)
@@ -126,7 +129,9 @@ public static class PtxEmitter
             switch (opcode)
             {
                 case ComputeOpcode.Nop:
+                    break;
                 case ComputeOpcode.BarrierSync:
+                    usesBarrier = true;
                     break;
 
                 case ComputeOpcode.Add:
@@ -248,7 +253,7 @@ public static class PtxEmitter
             }
 
             writer.AppendLine();
-            writer.Append(PtxFixedPrelude);
+            writer.Append((usesBarrier || usesShuffle) ? PtxFixedPreludeNoExit : PtxFixedPrelude);
 
             // Allocate and zero-initialize live typed virtual registers in canonical index order
             if (usedUintRegs != 0 || usedFloatRegs != 0)

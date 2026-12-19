@@ -94,8 +94,9 @@ public class IrGraphAndAutodiffTests
         VerifyFiniteDiff(fwd, inputs, "w", bwRes.GetOutput("grad_w"), eps: 1e-3f, tol: 2e-3f);
         VerifyFiniteDiff(fwd, inputs, "bias", bwRes.GetOutput("grad_bias"), eps: 1e-3f, tol: 2e-3f);
 
-        // Also ensure the generated backward SSA graph compiles cleanly through GraphCompiler
-        CompiledGraphPlan compiledBw = GraphCompiler.Compile(ad.BackwardGraph);
+        // Also ensure the generated backward SSA graph compiles cleanly through GraphCompiler.
+        // Disable MSL/HIP emission here because Sum reduction is not implemented in those emitters (they throw NotSupportedException rather than emitting a bogus copy kernel).
+        CompiledGraphPlan compiledBw = GraphCompiler.Compile(ad.BackwardGraph, new GraphCompileOptions { EmitMsl = false, EmitHip = false });
         Assert.True(compiledBw.MemoryPlan.VerifyNoAliasing());
         Assert.NotEmpty(compiledBw.Steps);
     }
