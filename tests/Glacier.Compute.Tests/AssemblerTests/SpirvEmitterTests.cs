@@ -335,6 +335,37 @@ public class SpirvEmitterTests
         Assert.True(CountOpcode(spirv.Span, SpirvOpcode.OpConstant) >= constantCount);
     }
 
+    [Fact]
+    public void SpirvOpcode_MatchesKhronosSpirv16SpecificationValues()
+    {
+        Assert.Equal((ushort)174, SpirvOpcode.OpUGreaterThanEqual);
+        Assert.Equal((ushort)234, SpirvOpcode.OpAtomicIAdd);
+        Assert.Equal((ushort)224, SpirvOpcode.OpControlBarrier);
+        Assert.Equal((ushort)225, SpirvOpcode.OpMemoryBarrier);
+        Assert.Equal((ushort)346, SpirvOpcode.OpGroupNonUniformShuffleXor);
+        Assert.Equal((ushort)6035, SpirvOpcode.OpAtomicFAddEXT);
+
+        var emitter = new SpirvBinaryEmitter();
+        var instructions = new Instruction[]
+        {
+            new((int)ComputeOpcode.GlobalId, 0, 0, 0),
+            new((int)ComputeOpcode.LoadGlobal, 0, 0, 1),
+            new((int)ComputeOpcode.StoreShared, 1, 0, 0),
+            new((int)ComputeOpcode.LoadShared, 0, 0, 2),
+            new((int)ComputeOpcode.StoreGlobal, 2, 0, 0),
+            new((int)ComputeOpcode.AtomicAdd, 2, 0, 3),
+            new((int)ComputeOpcode.Return, 0, 0, 0)
+        };
+
+        var spirv = emitter.EmitModule(ShaderStage.Compute, instructions, localSizeX: 64);
+        Assert.True(SpirvValidator.Validate(spirv.Span, out string? err), err);
+
+        // Scan raw 32-bit SPIR-V instruction stream: bounds checks must emit opcode 174 (OpUGreaterThanEqual),
+        // never opcode 173 (OpSGreaterThan).
+        Assert.Equal(5, CountOpcode(spirv.Span, 174));
+        Assert.Equal(0, CountOpcode(spirv.Span, 173));
+    }
+
     private static int FindOpcodeWordIndex(ReadOnlySpan<byte> spirvBytes, ushort targetOpcode)
     {
         ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(spirvBytes);
