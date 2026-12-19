@@ -66,10 +66,10 @@ public static class SpirvOpcode
     public const ushort OpSDiv = 135;
     public const ushort OpFDiv = 136;
     public const ushort OpDot = 148;
-    public const ushort OpUGreaterThanEqual = 173;
+    public const ushort OpUGreaterThanEqual = 174;
     public const ushort OpControlBarrier = 224;
     public const ushort OpMemoryBarrier = 225;
-    public const ushort OpAtomicIAdd = 227;
+    public const ushort OpAtomicIAdd = 234;
     public const ushort OpSelectionMerge = 247;
     public const ushort OpLabel = 248;
     public const ushort OpBranch = 249;
