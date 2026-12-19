@@ -60,19 +60,24 @@ public sealed class DxbcContainerReader
             throw new FormatException($"DXBC container size mismatch: header reports {totalSize} bytes, actual buffer is {data.Length} bytes.");
         }
 
-        int offsetTableEnd = 32 + (int)(chunkCount * 4);
-        if (data.Length < offsetTableEnd)
+        ulong offsetTableEnd = 32UL + (ulong)chunkCount * 4UL;
+        if ((ulong)data.Length < offsetTableEnd)
         {
             throw new FormatException("DXBC container offset table exceeds buffer bounds.");
         }
 
+        if (chunkCount > (uint)((data.Length - 32) / 4))
+        {
+            throw new FormatException($"DXBC chunk count {chunkCount} exceeds container bounds.");
+        }
+
         var chunks = new List<DxbcChunk>((int)chunkCount);
-        for (int i = 0; i < chunkCount; i++)
+        for (int i = 0; i < (int)chunkCount; i++)
         {
             int offsetPos = 32 + (i * 4);
             uint chunkOffset = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offsetPos, 4));
 
-            if (chunkOffset + 8 > data.Length)
+            if ((ulong)chunkOffset + 8UL > (ulong)data.Length)
             {
                 throw new FormatException($"DXBC chunk offset {chunkOffset} exceeds container length.");
             }
@@ -80,7 +85,7 @@ public sealed class DxbcContainerReader
             uint fourCc = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice((int)chunkOffset, 4));
             uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice((int)chunkOffset + 4, 4));
 
-            if (chunkOffset + 8 + chunkSize > data.Length)
+            if ((ulong)chunkOffset + 8UL + (ulong)chunkSize > (ulong)data.Length)
             {
                 throw new FormatException($"DXBC chunk payload extends past container length: offset={chunkOffset}, size={chunkSize}.");
             }

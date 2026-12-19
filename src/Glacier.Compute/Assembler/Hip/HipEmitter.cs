@@ -82,6 +82,7 @@ public static class HipEmitter
         ulong usedFloatRegs = 0;
         ulong usedUintRegs = 0;
         bool usesShared = false;
+        bool usesCollective = false;
         bool scanTerminated = false;
 
         for (int i = 0; i < instructions.Length; i++)
@@ -105,7 +106,9 @@ public static class HipEmitter
             switch (opcode)
             {
                 case ComputeOpcode.Nop:
+                    break;
                 case ComputeOpcode.BarrierSync:
+                    usesCollective = true;
                     break;
                 case ComputeOpcode.Add:
                 case ComputeOpcode.Sub:
@@ -148,6 +151,7 @@ public static class HipEmitter
                     usedUintRegs |= (1UL << d);
                     break;
                 case ComputeOpcode.ShflSyncBfly:
+                    usesCollective = true;
                     usedFloatRegs |= (1UL << a) | (1UL << d);
                     break;
                 case ComputeOpcode.LocalId:
@@ -176,7 +180,10 @@ public static class HipEmitter
         sb.AppendLine("{");
         sb.AppendLine("    const unsigned int gid = blockIdx.x * blockDim.x + threadIdx.x;");
         sb.AppendLine("    [[maybe_unused]] const unsigned int lid = threadIdx.x;");
-        sb.AppendLine("    if (gid >= param_n) { return; }");
+        if (!usesCollective)
+        {
+            sb.AppendLine("    if (gid >= param_n) { return; }");
+        }
 
         if (usesShared)
         {
@@ -823,29 +830,7 @@ public static class HipEmitter
         string targetArch,
         bool includeHeaders)
     {
-        var sb = new StringBuilder(512);
-        if (includeHeaders)
-        {
-            AppendHeader(sb, targetArch, includeFp16: false, includeBf16: false, includeWaveReduce: false);
-        }
-
-        sb.AppendLine($"// IR Op: {node.OpCode}");
-        sb.AppendLine($"extern \"C\" __global__ void {kernelName}(");
-        for (int i = 0; i < node.Inputs.Count; i++)
-        {
-            sb.AppendLine($"    [[maybe_unused]] const float* __restrict__ input_{i},");
-        }
-
-        sb.AppendLine("    float* __restrict__ output,");
-        sb.AppendLine("    unsigned int param_n)");
-        sb.AppendLine("{");
-        sb.AppendLine("    const unsigned int gid = blockIdx.x * blockDim.x + threadIdx.x;");
-        sb.AppendLine("    if (gid >= param_n) { return; }");
-        sb.AppendLine(node.Inputs.Count > 0
-            ? "    output[gid] = input_0[gid];"
-            : "    output[gid] = 0.0f;");
-        sb.AppendLine("}");
-        return sb.ToString();
+        throw new NotSupportedException($"HIP kernel emission is not implemented for IR op '{node.OpCode}' (kernel '{kernelName}').");
     }
 
     private static void AppendHeader(
