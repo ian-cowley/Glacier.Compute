@@ -483,6 +483,7 @@ public static class MslEmitter
         sb.AppendLine("    uint num_simds [[simdgroups_per_threadgroup]])");
         sb.AppendLine("{");
         sb.AppendLine("    if (row >= params.rows) { return; }");
+        sb.AppendLine("    if (params.hidden_dim == 0u) { return; }");
         sb.AppendLine("    threadgroup float shared_reduce[32];");
         sb.AppendLine("    const uint base_idx = row * params.hidden_dim;");
         sb.AppendLine("    const float eps = (params.epsilon > 0.0f) ? params.epsilon : " + epsLiteral + ";");
@@ -753,6 +754,7 @@ public static class MslEmitter
         sb.AppendLine("    uint simd_id [[simdgroup_index_in_threadgroup]], uint num_simds [[simdgroups_per_threadgroup]])");
         sb.AppendLine("{");
         sb.AppendLine("    if (row >= params.rows) { return; }");
+        sb.AppendLine("    if (params.hidden_dim == 0u) { return; }");
         sb.AppendLine("    threadgroup float shared_reduce[32];");
         sb.AppendLine("    const uint base_idx = row * params.hidden_dim;");
         sb.AppendLine($"    const float eps = (params.epsilon > 0.0f) ? params.epsilon : {epsLiteral};");
